@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.enums import IssueStatus, TransactionType
+from app.models.inventory import InventoryLot, InventoryPackage
 from app.models.transaction import (
     InventoryTransaction,
     InventoryTransactionPackage,
@@ -23,11 +24,13 @@ from app.schemas.issue import (
 from app.services.inbounds import (
     MAX_QUANTITY,
     _normalize_received_at,
+    _normalize_returned_at,
     document_number,
     request_fingerprint,
 )
 from app.services.issue_selection import ZERO, build_issue_plan
 from app.services.issue_serializers import serialize_issue, serialize_issue_preview
+from app.services.material_groups import group_materials_for
 
 
 def issue_load_options():
@@ -39,8 +42,12 @@ def issue_load_options():
     )
     return (
         selectinload(IssueOrder.material),
-        issue_details.selectinload(InventoryTransactionPackage.package),
-        issue_details.selectinload(InventoryTransactionPackage.lot),
+        issue_details.selectinload(InventoryTransactionPackage.package)
+        .selectinload(InventoryPackage.lot)
+        .joinedload(InventoryLot.material),
+        issue_details.selectinload(InventoryTransactionPackage.lot).joinedload(
+            InventoryLot.material
+        ),
         selectinload(IssueOrder.return_orders).selectinload(ReturnOrder.lot),
         selectinload(IssueOrder.return_orders).selectinload(ReturnOrder.material),
         return_details.selectinload(InventoryTransaction.package_details).selectinload(
@@ -121,7 +128,8 @@ def create_issue(
         from app.services.replay import lock_material, replay_material
 
         material = lock_material(db, payload.material_id)
-        if not material.is_active:
+        members = group_materials_for(db, material)
+        if not any(item.is_active for item in members):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="停用原料不能领用"
             )
@@ -143,10 +151,10 @@ def create_issue(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="待补录退料单不存在或已恢复关联",
                 )
-            if restored_return.material_id != material.id:
+            if restored_return.material_id not in {item.id for item in members}:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="补录领用的原料必须与原退料单一致",
+                    detail="补录领用的原料名称必须与原退料单一致",
                 )
         snapshot = (
             json.loads(restored_return.issue_snapshot) if restored_return else {}
@@ -280,12 +288,7 @@ def return_issue(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail="已退重量超过应退重量"
             )
-        returned_at = _normalize_received_at(payload.returned_at)
-        if returned_at < issue.issued_at:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="退料时间不能早于领用时间",
-            )
+        returned_at = _normalize_returned_at(payload.returned_at, issue.issued_at)
         issue_transaction = db.scalar(
             select(InventoryTransaction)
             .where(

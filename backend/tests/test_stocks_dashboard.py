@@ -13,14 +13,6 @@ def test_stock_categories_lot_package_views_and_dashboard(
     client, admin_headers, material_factory, db_session
 ):
     material = material_factory(code="STOCK-CATEGORIES")
-    available = create_sampled_lot(
-        client,
-        admin_headers,
-        material["id"],
-        "stock-available",
-        "LOT-STOCK-AVAILABLE",
-        expiry_days=30,
-    )
     pending_response = client.post(
         "/api/inbounds",
         json=make_inbound_payload(
@@ -43,6 +35,14 @@ def test_stock_categories_lot_package_views_and_dashboard(
         "LOT-STOCK-ISSUED",
         package_weight="8.000",
         expiry_days=10,
+    )
+    available = create_sampled_lot(
+        client,
+        admin_headers,
+        material["id"],
+        "stock-available",
+        "LOT-STOCK-AVAILABLE",
+        expiry_days=30,
     )
     issue = client.post(
         "/api/issues",
@@ -85,6 +85,8 @@ def test_stock_categories_lot_package_views_and_dashboard(
     ).json()
     assert len(lots) == 1
     assert lots[0]["expired_weight"] == "10.000"
+    assert lots[0]["packaging_mode"] == "BULK"
+    assert lots[0]["received_at"] is not None
     packages = client.get(
         "/api/stocks/packages",
         params={"material_id": material["id"], "status": "PENDING_SAMPLE"},

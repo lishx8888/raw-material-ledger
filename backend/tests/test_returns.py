@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -83,6 +83,53 @@ def test_issue_and_return_request_id_idempotency_and_conflicts(
     assert db_session.get(InventoryPackage, returned_package_id).current_weight == Decimal("3.940")
     assert db_session.get(InventoryPackage, sampled["packages"][0]["id"]).status == PackageStatus.AVAILABLE
     assert db_session.scalar(select(func.count(InventoryPackage.id))) == 1
+
+
+def test_return_allows_next_day_after_issue_and_rejects_beyond(
+    client, admin_headers, material_factory
+):
+    material = material_factory(code="RETURN-NEXT-DAY", material_type="BULK")
+    create_sampled_lot(
+        client,
+        admin_headers,
+        material["id"],
+        "nextday",
+        "LOT-NEXTDAY",
+        actual_weight="8.000",
+    )
+    issued_at = datetime.now(timezone.utc) - timedelta(hours=2)
+    issue = client.post(
+        "/api/issues",
+        json=issue_payload(
+            material["id"], "issue-nextday", "4.000", issued_at=issued_at.isoformat()
+        ),
+        headers=admin_headers,
+    )
+    assert issue.status_code == 201, issue.text
+    issue_id = issue.json()["id"]
+
+    beyond = client.post(
+        f"/api/issues/{issue_id}/return",
+        json={
+            "request_id": "return-beyond-next-day",
+            "returned_at": (issued_at + timedelta(days=2)).isoformat(),
+        },
+        headers=admin_headers,
+    )
+    assert beyond.status_code == 400, beyond.text
+
+    allowed = client.post(
+        f"/api/issues/{issue_id}/return",
+        json={
+            "request_id": "return-next-day",
+            "returned_at": (issued_at + timedelta(days=1)).isoformat(),
+        },
+        headers=admin_headers,
+    )
+    assert allowed.status_code == 200, allowed.text
+    body = allowed.json()
+    assert body["status"] == "CLOSED"
+    assert body["return_order"] is not None
 
 
 def test_return_permissions_and_issue_write_permissions(

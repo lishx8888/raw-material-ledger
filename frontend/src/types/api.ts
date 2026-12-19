@@ -25,7 +25,6 @@ export interface Material {
   id: number
   code: string
   name: string
-  material_type: MaterialType
   default_package_weight: string | null
   specification: string | null
   supplier: string | null
@@ -38,7 +37,6 @@ export interface Material {
 export interface MaterialCreate {
   code: string
   name: string
-  material_type: MaterialType
   default_package_weight: string | null
   specification: string | null
   supplier: string | null
@@ -94,8 +92,8 @@ export interface InboundListItem {
   lot_number: string
   lot_status: LotStatus
   package_weight: string
+  packaging_mode: MaterialType
   supplier: string | null
-  supplier_batch_number: string | null
   production_date: string | null
   expiry_date: string | null
   total_weight: string
@@ -113,14 +111,20 @@ export interface InboundCreate {
   material_id: number
   lot_number: string
   supplier: string
-  supplier_batch_number: string | null
   production_date: string | null
   expiry_date: string
   received_at: string | null
   remark: string | null
   package_weight?: string | null
   package_count?: number | null
-  actual_weight?: string | null
+}
+
+export interface InboundUpdate {
+  request_id: string
+  reason: string
+  received_at?: string
+  package_weight?: string
+  package_count?: number
 }
 
 export interface SampleCreate {
@@ -128,6 +132,14 @@ export interface SampleCreate {
   package_id: number
   sampled_at: string | null
   remark: string | null
+}
+
+export interface SampleUpdate {
+  request_id: string
+  reason: string
+  sampled_at?: string
+  sample_weight?: string
+  package_id?: number
 }
 
 export interface SystemConfig {
@@ -154,9 +166,15 @@ export interface IssuePreviewPackage {
   lot_id: number
   lot_number: string
   expiry_date: string
+  received_at: string | null
   opened: boolean
   current_weight: string
   issue_weight: string
+  material_id: number
+  material_code: string
+  material_name: string
+  packaging_mode: MaterialType
+  package_weight: string
 }
 
 export interface SampleAdjustment {
@@ -190,6 +208,11 @@ export interface IssuePackage {
   current_weight: string
   opened: boolean
   status: PackageStatus
+  material_id: number
+  material_code: string
+  material_name: string
+  packaging_mode: MaterialType
+  package_weight: string
 }
 
 export interface ReturnOrder {
@@ -255,14 +278,28 @@ export interface IssueCreate {
   restore_return_id?: number | null
 }
 
+export interface IssueUpdate {
+  request_id: string
+  reason: string
+  issued_at?: string
+  requested_weight?: string
+}
+
 export interface ReturnCreate {
   request_id: string
   returned_at: string | null
   remark: string | null
 }
 
+export interface ReturnUpdate {
+  request_id: string
+  reason: string
+  returned_at?: string
+}
+
 export interface StockSummary {
   material: Material
+  members: Material[]
   available_weight: string
   pending_sample_weight: string
   issued_unreturned_weight: string
@@ -275,6 +312,8 @@ export interface StockLot {
   lot_number: string
   status: LotStatus
   package_weight: string
+  packaging_mode: MaterialType
+  received_at: string | null
   supplier: string | null
   production_date: string | null
   expiry_date: string | null
@@ -299,8 +338,14 @@ export interface StockPackage {
   status: PackageStatus
 }
 
+export interface StockSummaryQuery {
+  material_id?: number
+  group_by?: 'material' | 'name'
+}
+
 export interface StockLotQuery {
   material_id?: number
+  material_name?: string
   lot_id?: number
   lot_number?: string
   status?: LotStatus
@@ -308,6 +353,7 @@ export interface StockLotQuery {
 
 export interface StockPackageQuery {
   material_id?: number
+  material_name?: string
   lot_id?: number
   lot_number?: string
   status?: PackageStatus
@@ -372,12 +418,13 @@ export interface ExpiryLot {
 export interface LotDetail {
   id: number
   inbound_order_id: number | null
+  pending_order_no: string | null
   pending_reentry: boolean
   lot_number: string
   package_weight: string
+  packaging_mode: MaterialType
   status: LotStatus
   supplier: string | null
-  supplier_batch_number: string | null
   production_date: string | null
   expiry_date: string | null
   remark: string | null
@@ -434,7 +481,6 @@ export interface InitialStockCreate {
   lot_number: string
   package_weight: string
   supplier: string
-  supplier_batch_number: string | null
   production_date: string | null
   expiry_date: string
   received_at: string | null

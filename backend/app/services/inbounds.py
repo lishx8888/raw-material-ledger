@@ -1,6 +1,6 @@
 import hashlib
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
@@ -88,6 +88,23 @@ def get_lot(db: Session, lot_id: int, detail: bool = True) -> LotDetailResponse:
     return serialize_lot(lot, detail=detail)
 
 
+def list_pending_samples(db: Session) -> list[LotDetailResponse]:
+    """列出入库单已删除但取样记录仍保留为待补录的批次。"""
+    lots = list(
+        db.scalars(
+            select(InventoryLot)
+            .join(SampleRecord, SampleRecord.lot_id == InventoryLot.id)
+            .where(
+                InventoryLot.inbound_order_id.is_(None),
+                SampleRecord.pending_reentry.is_(True),
+            )
+            .options(*lot_load_options())
+            .order_by(InventoryLot.id.desc())
+        ).all()
+    )
+    return [serialize_lot(lot, detail=True) for lot in lots]
+
+
 def _json_value(value):
     if isinstance(value, Decimal):
         return format(value, "f")
@@ -117,18 +134,51 @@ def _sample_fingerprint(inbound_id: int, payload: SampleCreate) -> str:
     return request_fingerprint(data)
 
 
-def _normalize_received_at(value: datetime | None) -> datetime:
+def _normalize_business_time(value: datetime | None) -> datetime:
+    """把业务时间归一化到系统时区，不做“不得晚于当前时间”的限制。"""
     settings = get_settings()
     if value is None:
         return business_now()
     if value.tzinfo is None:
-        normalized = value.replace(tzinfo=settings.timezone)
-    else:
-        normalized = value.astimezone(settings.timezone)
+        return value.replace(tzinfo=settings.timezone)
+    return value.astimezone(settings.timezone)
+
+
+def _normalize_received_at(value: datetime | None) -> datetime:
+    normalized = _normalize_business_time(value)
     if normalized > business_now():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="业务时间不能晚于当前时间",
+        )
+    return normalized
+
+
+def _normalize_returned_at(
+    value: datetime | None, issued_at: datetime | None
+) -> datetime:
+    """退料时间不得早于原领用时间，最晚可登记到原领用时间的次日。
+
+    退料默认取领用时间次日，领用当天补录时该默认值落在未来，因此退料时间
+    允许登记到领用时间次日；其余业务时间仍不允许未来时间。
+    """
+    normalized = _normalize_business_time(value)
+    if issued_at is None:
+        if normalized > business_now():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="业务时间不能晚于当前时间",
+            )
+        return normalized
+    if normalized < issued_at:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="退料时间不能早于领用时间",
+        )
+    if normalized > max(business_now(), issued_at + timedelta(days=1)):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="退料时间不能晚于原领用时间的次日",
         )
     return normalized
 
@@ -208,39 +258,32 @@ def create_inbound(
                 status_code=status.HTTP_409_CONFLICT, detail="该原料批号已存在"
             )
 
-        if material.material_type == MaterialType.FULL_PACKAGE:
-            if (
-                payload.package_weight is None
-                or payload.package_count is None
-                or payload.actual_weight is not None
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="整包装入库必须提供package_weight和package_count，不能提供actual_weight",
-                )
+        restoring = existing_lot is not None
+        # 包装类型不再由用户选择：统一按包装规格 × 包装数量登记，
+        # 数量为 1 视为单独包装，大于 1 视为整包装。
+        if payload.package_weight is not None and payload.package_count is not None:
             package_weight = payload.package_weight
             package_count = payload.package_count
-            total_weight = package_weight * package_count
-        else:
-            if (
-                payload.actual_weight is None
-                or payload.package_weight is not None
-                or payload.package_count is not None
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="散包装入库只能提供actual_weight",
-                )
+        elif payload.actual_weight is not None:
             package_weight = payload.actual_weight
             package_count = 1
-            total_weight = payload.actual_weight
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="请填写包装规格（kg/包）和包装数量（包）",
+            )
+        packaging_mode = (
+            MaterialType.BULK
+            if package_count == 1
+            else MaterialType.FULL_PACKAGE
+        )
+        total_weight = package_weight * package_count
 
         if total_weight > MAX_QUANTITY:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="入库总重量超出允许范围"
             )
         received_at = _normalize_received_at(payload.received_at)
-        restoring = existing_lot is not None
         order_no = (
             existing_lot.pending_order_no
             if restoring and existing_lot.pending_order_no
@@ -261,9 +304,9 @@ def create_inbound(
             lot.inbound_order = order
             lot.pending_order_no = None
             lot.package_weight = package_weight
+            lot.packaging_mode = packaging_mode
             lot.status = LotStatus.PENDING_SAMPLE
             lot.supplier = payload.supplier
-            lot.supplier_batch_number = payload.supplier_batch_number
             lot.production_date = payload.production_date
             lot.expiry_date = payload.expiry_date
             lot.remark = payload.remark
@@ -294,9 +337,9 @@ def create_inbound(
                 inbound_order=order,
                 lot_number=payload.lot_number,
                 package_weight=package_weight,
+                packaging_mode=packaging_mode,
                 status=LotStatus.PENDING_SAMPLE,
                 supplier=payload.supplier,
-                supplier_batch_number=payload.supplier_batch_number,
                 production_date=payload.production_date,
                 expiry_date=payload.expiry_date,
                 remark=payload.remark,
@@ -332,6 +375,7 @@ def create_inbound(
             event_data=json.dumps(
                 {
                     "initial": order.order_no.startswith("INI"),
+                    "packaging_mode": packaging_mode.value,
                     "packages": [
                         {
                             "package_id": package.id,

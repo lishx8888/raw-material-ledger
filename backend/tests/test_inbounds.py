@@ -22,7 +22,6 @@ def make_inbound_payload(
         "material_id": material_id,
         "lot_number": lot_number,
         "supplier": "批次供应商",
-        "supplier_batch_number": f"SUP-{lot_number}",
         "production_date": str(date.today() - timedelta(days=1)),
         "expiry_date": str(date.today() + timedelta(days=30)),
         "received_at": "2026-12-18T09:30:00+08:00",

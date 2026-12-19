@@ -9,17 +9,20 @@ import type {
   IssuePreview,
   IssueQuery,
   IssueRecord,
+  IssueUpdate,
   LedgerFilters,
   LedgerEntry,
   LedgerQuery,
   LotDetail,
   ReturnCreate,
   ReturnOrder,
+  ReturnUpdate,
   StockLot,
   StockLotQuery,
   StockPackage,
   StockPackageQuery,
   StockSummary,
+  StockSummaryQuery,
   SystemConfig,
   UserCreate,
   UserRecord,
@@ -51,6 +54,11 @@ export async function returnIssue(id: number, payload: ReturnCreate): Promise<Is
   return response.data
 }
 
+export async function updateIssue(id: number, payload: IssueUpdate): Promise<IssueRecord> {
+  const response = await http.patch<IssueRecord>(`/api/issues/${id}`, payload)
+  return response.data
+}
+
 export async function deleteIssue(id: number): Promise<DeletionResult> {
   const response = await http.delete<DeletionResult>(`/api/issues/${id}`)
   return response.data
@@ -61,13 +69,18 @@ export async function fetchReturns(params: { pending_reentry?: boolean; material
   return response.data
 }
 
+export async function updateReturn(id: number, payload: ReturnUpdate): Promise<IssueRecord> {
+  const response = await http.patch<IssueRecord>(`/api/returns/${id}`, payload)
+  return response.data
+}
+
 export async function deleteReturn(id: number): Promise<DeletionResult> {
   const response = await http.delete<DeletionResult>(`/api/returns/${id}`)
   return response.data
 }
 
-export async function fetchStockSummary(material_id?: number): Promise<StockSummary[]> {
-  const response = await http.get<StockSummary[]>('/api/stocks/summary', { params: { material_id } })
+export async function fetchStockSummary(params: StockSummaryQuery = {}): Promise<StockSummary[]> {
+  const response = await http.get<StockSummary[]>('/api/stocks/summary', { params })
   return response.data
 }
 

@@ -98,10 +98,48 @@ export function formatDateTime(value: string | null | undefined): string {
   return parsed.isValid() ? parsed.format(DATETIME_FORMAT) : '—'
 }
 
+export function toDateTimeValue(value: string | null | undefined): string {
+  if (!value) return ''
+  const parsed = dayjs(value)
+  return parsed.isValid() ? parsed.format(DATETIME_VALUE_FORMAT) : ''
+}
+
 export function currentDateTimeValue(): string {
   return dayjs().format(DATETIME_VALUE_FORMAT)
 }
 
 export function disableFutureDate(date: Date): boolean {
   return date.getTime() > Date.now()
+}
+
+// 退料时间上限：原领用时间次日；若次日已过去则退回当前时间。
+export function returnTimeLimit(issuedAt: string | null | undefined): string {
+  const now = dayjs()
+  const nextDay = issuedAt ? dayjs(issuedAt).add(1, 'day') : now
+  const limit = nextDay.isValid() && nextDay.isAfter(now) ? nextDay : now
+  return limit.format(DATETIME_VALUE_FORMAT)
+}
+
+// 领用默认业务时间：最近一个 17:00（不晚于当前时间，避免落在未来被后端拒绝）。
+export function defaultIssueDateTimeValue(): string {
+  return latestDailyTimeValue(17, 0)
+}
+
+// 退料默认业务时间：原领用日期次日 13:00；缺少领用时间时取最近一个 13:00。
+export function defaultReturnDateTimeValue(issuedAt: string | null | undefined): string {
+  if (!issuedAt) return latestDailyTimeValue(13, 0)
+  const base = dayjs(issuedAt)
+  if (!base.isValid()) return latestDailyTimeValue(13, 0)
+  return base.add(1, 'day').hour(13).minute(0).second(0).millisecond(0).format(DATETIME_VALUE_FORMAT)
+}
+
+function latestDailyTimeValue(hour: number, minute: number): string {
+  const now = dayjs()
+  const candidate = now.hour(hour).minute(minute).second(0).millisecond(0)
+  const resolved = candidate.isAfter(now) ? candidate.subtract(1, 'day') : candidate
+  return resolved.format(DATETIME_VALUE_FORMAT)
+}
+
+export function disableAfterLimit(limit: string | null | undefined) {
+  return (date: Date) => dayjs(date).startOf('day').isAfter(dayjs(limit).startOf('day'))
 }

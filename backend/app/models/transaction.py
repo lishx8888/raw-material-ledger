@@ -225,6 +225,39 @@ class ReplayRun(Base):
     )
 
 
+class BusinessEditLog(Base):
+    """单据更正审计：记录每次编辑的原因、变更前后取值与对应重放批次。"""
+
+    __tablename__ = "business_edit_logs"
+    __table_args__ = (
+        CheckConstraint("length(trim(request_id)) > 0", name="edit_request_id_not_blank"),
+        CheckConstraint("length(trim(reason)) > 0", name="edit_reason_not_blank"),
+        CheckConstraint("length(trim(entity_type)) > 0", name="edit_entity_type_not_blank"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    entity_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    entity_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    material_id: Mapped[int] = mapped_column(
+        ForeignKey("materials.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    operator_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    operator_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    before_data: Mapped[str | None] = mapped_column(Text)
+    after_data: Mapped[str | None] = mapped_column(Text)
+    replay_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("replay_runs.id", ondelete="RESTRICT"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), server_default=func.now(), nullable=False
+    )
+
+
 class InventoryTransaction(Base):
     __tablename__ = "inventory_transactions"
     __table_args__ = (

@@ -3,7 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { createMaterial, updateMaterial } from '../api/resources'
-import type { Material, MaterialCreate, MaterialType } from '../types/api'
+import type { Material, MaterialCreate } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
 import { normalizeWeight } from '../utils/format'
 
@@ -16,7 +16,6 @@ const serverError = ref('')
 const form = reactive({
   code: '',
   name: '',
-  material_type: 'FULL_PACKAGE' as MaterialType,
   default_package_weight: null as number | null,
   specification: '',
   supplier: '',
@@ -39,11 +38,10 @@ const rules: FormRules = {
     { required: true, message: '请输入原料名称', trigger: 'blur' },
     { max: 128, message: '原料名称不能超过128个字符', trigger: 'blur' },
   ],
-  material_type: [{ required: true, message: '请选择包装类型', trigger: 'change' }],
   default_package_weight: [
     {
       validator: (_rule, value: number | null, callback) => {
-        if (form.material_type === 'FULL_PACKAGE' && value !== null && value <= 0) {
+        if (value !== null && value <= 0) {
           callback(new Error('默认包装规格必须大于0'))
         } else {
           callback()
@@ -62,11 +60,10 @@ function resetForm() {
   const material = props.material
   form.code = material?.code || ''
   form.name = material?.name || ''
-  form.material_type = material?.material_type || 'FULL_PACKAGE'
   form.default_package_weight = material?.default_package_weight
     ? Number(material.default_package_weight)
     : null
-  form.specification = material?.material_type === 'BULK' ? '' : material?.specification || ''
+  form.specification = material?.specification || ''
   form.supplier = material?.supplier || ''
   form.unit = material?.unit || 'kg'
   form.is_active = material?.is_active ?? true
@@ -74,24 +71,15 @@ function resetForm() {
   formRef.value?.clearValidate()
 }
 
-function handleTypeChange(type: MaterialType) {
-  if (type === 'BULK') {
-    form.default_package_weight = null
-    form.specification = ''
-  }
-}
-
 function buildPayload(): MaterialCreate {
-  const fullPackage = form.material_type === 'FULL_PACKAGE'
   return {
     code: form.code.trim().toUpperCase(),
     name: form.name.trim(),
-    material_type: form.material_type,
     default_package_weight:
-      fullPackage && form.default_package_weight !== null
+      form.default_package_weight !== null
         ? normalizeWeight(form.default_package_weight)
         : null,
-    specification: fullPackage ? form.specification.trim() || null : null,
+    specification: form.specification.trim() || null,
     supplier: form.supplier.trim() || null,
     unit: form.unit.trim().toLowerCase(),
     is_active: form.is_active,
@@ -158,39 +146,32 @@ watch(
         <el-form-item label="原料名称" prop="name" required>
           <el-input v-model="form.name" maxlength="128" placeholder="请输入原料名称" :disabled="saving" />
         </el-form-item>
-        <el-form-item label="包装类型" prop="material_type" required>
-          <el-radio-group v-model="form.material_type" :disabled="saving" @change="handleTypeChange">
-            <el-radio-button value="FULL_PACKAGE">整包装</el-radio-button>
-            <el-radio-button value="BULK">散包装</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
         <el-form-item label="计量单位" prop="unit" required>
           <el-input v-model="form.unit" maxlength="16" placeholder="kg" :disabled="saving" />
         </el-form-item>
 
-        <template v-if="form.material_type === 'FULL_PACKAGE'">
-          <el-form-item label="默认包装规格（kg/包，选填）" prop="default_package_weight">
-            <el-input-number
-              v-model="form.default_package_weight"
-              class="full-width-control"
-              :min="0.001"
-              :max="99999999999.999"
-              :precision="3"
-              :step="1"
-              :controls="false"
-              placeholder="例如 165.000"
-              :disabled="saving"
-            />
-          </el-form-item>
-          <el-form-item label="默认规格说明（选填）" prop="specification">
-            <el-input v-model="form.specification" maxlength="255" placeholder="例如 桶装，165kg/桶" :disabled="saving" />
-          </el-form-item>
-          <p class="form-help form-grid__full">
-            默认规格仅用于新建入库单时自动带出；实际包装规格以每个入库批次填写的数值为准。
-          </p>
-        </template>
-        <p v-else class="form-help form-grid__full">
-          散包装不保存默认包装规格和规格说明；保存时会清除这两项，入库按实际来货重量登记。
+        <p class="form-help form-grid__full">
+          原料名称是台账归集依据：领用选包、库存汇总、工作台、台账流水与 CSV 都会把同名原料（即使原料编码、规格或供应商不同）统一归集统计，记录在同一本原料账上；原料编码仍须唯一，不同包装规格、供应商和批号建议在入库批次中登记。已有批次或领退料记录的原料不能修改名称。
+        </p>
+
+        <el-form-item label="默认包装规格（kg/包，选填）" prop="default_package_weight">
+          <el-input-number
+            v-model="form.default_package_weight"
+            class="full-width-control"
+            :min="0.001"
+            :max="99999999999.999"
+            :precision="3"
+            :step="1"
+            :controls="false"
+            placeholder="例如 165.000"
+            :disabled="saving"
+          />
+        </el-form-item>
+        <el-form-item label="默认规格说明（选填）" prop="specification">
+          <el-input v-model="form.specification" maxlength="255" placeholder="例如 桶装，165kg/桶" :disabled="saving" />
+        </el-form-item>
+        <p class="form-help form-grid__full">
+          原料资料不再维护包装类型；默认包装规格会在新建入库单时自动带出，入库统一填写包装规格和包装数量，包装数量为 1 视为单独包装、大于 1 视为整包装，实际规格与数量以批次填写为准。
         </p>
 
         <el-form-item label="默认供应商（选填）" prop="supplier">

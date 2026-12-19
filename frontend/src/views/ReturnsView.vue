@@ -10,10 +10,12 @@ import IssueCreateDrawer from '../components/IssueCreateDrawer.vue'
 import IssueDetailDrawer from '../components/IssueDetailDrawer.vue'
 import IssueTable from '../components/IssueTable.vue'
 import ReturnDialog from '../components/ReturnDialog.vue'
+import ReturnEditDialog from '../components/ReturnEditDialog.vue'
 import { useAuthStore } from '../stores/auth'
 import type { IssueRecord, Material, ReturnOrder } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
 import { formatDateTime, formatWeight } from '../utils/format'
+import { groupMaterialsByName } from '../utils/materials'
 
 const route = useRoute()
 const auth = useAuthStore()
@@ -29,13 +31,17 @@ const returnOpen = ref(false)
 const detailOpen = ref(false)
 const restoreOpen = ref(false)
 const restoreReturn = ref<ReturnOrder | null>(null)
+const editReturnOpen = ref(false)
+const editingReturnIssue = ref<IssueRecord | null>(null)
 const selectedIssue = ref<IssueRecord | null>(null)
 const selectedId = ref<number | null>(null)
 const deletingId = ref<number | null>(null)
 const canReturn = computed(() => auth.hasRole(['ADMIN', 'WAREHOUSE']))
+const canEditReturn = computed(() => auth.hasRole(['ADMIN', 'WAREHOUSE']))
 const canPost = computed(() => auth.hasRole(['ADMIN', 'WAREHOUSE', 'PRODUCTION']))
 const canDelete = computed(() => auth.hasRole(['ADMIN']))
 const hasFilters = computed(() => Boolean(materialId.value || orderNo.value.trim()))
+const materialGroups = computed(() => groupMaterialsByName(materials.value))
 
 async function load() {
   if (loading.value) return
@@ -66,6 +72,7 @@ function openDetail(row: IssueRecord) { selectedId.value = row.id; detailOpen.va
 function openReturn(row: IssueRecord) { if (!canReturn.value || row.status !== 'ISSUED') return; selectedIssue.value = row; returnOpen.value = true }
 function changeTab() { rows.value = []; void load() }
 function openRestore(row: ReturnOrder) { restoreReturn.value = row; restoreOpen.value = true }
+function openEditReturn(row: IssueRecord) { if (!canEditReturn.value || !row.return_order) return; editingReturnIssue.value = row; editReturnOpen.value = true }
 
 async function removeReturn(row: ReturnOrder) {
   if (!canDelete.value) return
@@ -112,7 +119,7 @@ onMounted(async () => {
       <el-tab-pane label="待退料" name="pending" /><el-tab-pane label="全部领用记录" name="history" />
     </el-tabs>
     <section class="toolbar" aria-label="退料记录筛选">
-      <div class="toolbar__field"><label for="return-material">原料</label><el-select id="return-material" v-model="materialId" filterable clearable placeholder="全部原料" style="width: 220px" @change="load"><el-option v-for="item in materials" :key="item.id" :value="item.id" :label="`${item.code} / ${item.name}`" /></el-select></div>
+      <div class="toolbar__field"><label for="return-material">原料名称</label><el-select id="return-material" v-model="materialId" filterable clearable placeholder="全部原料名称" style="width: 240px" @change="load"><el-option v-for="group in materialGroups" :key="group.representative.id" :value="group.representative.id" :label="group.label" /></el-select></div>
       <div class="toolbar__field"><label for="return-order">领用单号</label><el-input id="return-order" v-model="orderNo" clearable placeholder="输入单号关键词" style="width: 220px" @keyup.enter="load" @clear="load" /></div>
       <el-button type="primary" :icon="Search" :loading="loading" @click="load">查询</el-button><el-button :disabled="loading" @click="reset">重置</el-button>
     </section>
@@ -134,7 +141,7 @@ onMounted(async () => {
       <section class="table-panel">
         <div class="table-panel__header"><span>{{ activeTab === 'pending' ? '待退及未完成状态' : '全部领用与退料记录' }}</span><span>同时考虑 ISSUED 与 PARTIALLY_RETURNED 状态</span></div>
         <IssueTable :rows="rows" :loading="loading" @detail="openDetail">
-          <template #actions="{ row }"><el-button text type="primary" @click="openDetail(row)">详情</el-button><el-button v-if="activeTab === 'pending' && canReturn && row.status === 'ISSUED'" text type="primary" @click="openReturn(row)">退料</el-button><el-tooltip v-else-if="activeTab === 'pending' && row.status !== 'ISSUED'" content="当前后端仅允许 ISSUED 状态执行退料"><el-button text disabled>不可退</el-button></el-tooltip><el-button v-if="activeTab === 'history' && row.return_order && canDelete" text type="danger" :loading="deletingId === row.return_order.id" @click="removeReturn(row.return_order)">删除退料</el-button></template>
+          <template #actions="{ row }"><el-button text type="primary" @click="openDetail(row)">详情</el-button><el-button v-if="activeTab === 'pending' && canReturn && row.status === 'ISSUED'" text type="primary" @click="openReturn(row)">退料</el-button><el-tooltip v-else-if="activeTab === 'pending' && row.status !== 'ISSUED'" content="当前后端仅允许 ISSUED 状态执行退料"><el-button text disabled>不可退</el-button></el-tooltip><el-button v-if="activeTab === 'history' && row.return_order && canEditReturn" text type="primary" @click="openEditReturn(row)">编辑退料</el-button><el-button v-if="activeTab === 'history' && row.return_order && canDelete" text type="danger" :loading="deletingId === row.return_order.id" @click="removeReturn(row.return_order)">删除退料</el-button></template>
         </IssueTable>
         <div class="table-panel__footer"><span>当前结果 {{ rows.length }} 条</span><span>退料请求只提交 request_id 与 remark</span></div>
       </section>
@@ -142,6 +149,7 @@ onMounted(async () => {
     <ReturnDialog v-model="returnOpen" :issue="selectedIssue" @saved="load" />
     <IssueDetailDrawer v-model="detailOpen" :issue-id="selectedId" />
     <IssueCreateDrawer v-model="restoreOpen" :materials="materials" :restore-return="restoreReturn" @saved="restored" />
+    <ReturnEditDialog v-model="editReturnOpen" :issue="editingReturnIssue" @saved="load" />
   </div>
 </template>
 

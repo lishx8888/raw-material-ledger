@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { IssueRecord } from '../types/api'
 import { formatDate, formatDateTime, formatWeight } from '../utils/format'
-import { issueStatusLabel, issueTagType, packageStatusLabel, packageTagType } from '../utils/labels'
+import { issueStatusLabel, issueTagType, materialTypeLabel, packageStatusLabel, packageTagType } from '../utils/labels'
 import WeightMetrics from './WeightMetrics.vue'
 
 defineProps<{ issue: IssueRecord }>()
@@ -33,9 +33,15 @@ defineProps<{ issue: IssueRecord }>()
     </el-descriptions>
 
     <section class="detail-section">
-      <div class="detail-section__heading"><h3>包装领用顺序</h3><span class="muted-text">按实际消耗顺序排列</span></div>
+      <div class="detail-section__heading"><h3>包装领用顺序</h3><span class="muted-text">按实际消耗顺序排列，明细显示实际选中的同名原料编码与批次规格</span></div>
       <el-table :data="issue.packages" row-key="package_id" size="small" max-height="420">
         <el-table-column prop="sequence_no" label="顺序" width="64" align="center" />
+        <el-table-column label="原料 / 规格" min-width="170">
+          <template #default="{ row }">
+            <span class="cell-primary">{{ row.material_code }} / {{ row.material_name }}</span>
+            <span class="cell-secondary">{{ materialTypeLabel(row.packaging_mode) }} · {{ formatWeight(row.package_weight) }} kg/包</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="lot_number" label="批次" min-width="136" />
         <el-table-column label="有效期" width="112"><template #default="{ row }"><span class="numeric">{{ formatDate(row.expiry_date) }}</span></template></el-table-column>
         <el-table-column label="包装" width="88"><template #default="{ row }">第 {{ row.package_no }} 包</template></el-table-column>

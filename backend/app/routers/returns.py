@@ -4,7 +4,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from app.dependencies import AdminUser, CurrentUser, DBSession
+from app.dependencies import AdminUser, CurrentUser, DBSession, WarehouseUser
 from app.models.inventory import InventoryLot
 from app.models.transaction import (
     InventoryTransaction,
@@ -12,10 +12,12 @@ from app.models.transaction import (
     IssueOrder,
     ReturnOrder,
 )
-from app.schemas.issue import ReturnResponse
+from app.schemas.issue import IssueResponse, ReturnResponse, ReturnUpdate
 from app.schemas.operations import DeletionResponse
 from app.services.deletions import delete_return
+from app.services.edits import update_return
 from app.services.issue_serializers import serialize_return
+from app.services.material_groups import group_material_ids
 
 
 router = APIRouter(prefix="/api/returns", tags=["退料记录"])
@@ -47,7 +49,9 @@ def list_returns(
     if pending_reentry is not None:
         statement = statement.where(ReturnOrder.pending_reentry.is_(pending_reentry))
     if material_id is not None:
-        statement = statement.where(ReturnOrder.material_id == material_id)
+        statement = statement.where(
+            ReturnOrder.material_id.in_(group_material_ids(db, material_id))
+        )
     if lot_number and lot_number.strip():
         statement = statement.join(ReturnOrder.lot).where(
             InventoryLot.lot_number.contains(lot_number.strip())
@@ -56,6 +60,16 @@ def list_returns(
         statement.order_by(ReturnOrder.id.desc()).offset(offset).limit(limit)
     ).all()
     return [serialize_return(returned) for returned in returns]
+
+
+@router.patch("/{return_id}", response_model=IssueResponse)
+def patch_return(
+    return_id: int,
+    payload: ReturnUpdate,
+    operator: WarehouseUser,
+    db: DBSession,
+) -> IssueResponse:
+    return update_return(db, return_id, payload, operator)
 
 
 @router.delete("/{return_id}", response_model=DeletionResponse)

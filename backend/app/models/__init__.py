@@ -10,6 +10,7 @@ from app.models.enums import (
 )
 from app.models.inventory import InventoryLot, InventoryPackage, Material
 from app.models.transaction import (
+    BusinessEditLog,
     InboundOrder,
     InventoryTransaction,
     InventoryTransactionPackage,
@@ -22,6 +23,7 @@ from app.models.user import SystemConfig, User
 
 __all__ = [
     "Base",
+    "BusinessEditLog",
     "InboundOrder",
     "InboundStatus",
     "InventoryLot",

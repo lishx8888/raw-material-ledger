@@ -114,6 +114,91 @@ def test_ledger_filters_multilot_material_display_name_and_csv(
     assert exported.headers["x-export-truncated"] == "false"
 
 
+def test_ledger_groups_same_name_materials_and_exports_in_same_order(
+    client, admin_headers, material_factory
+):
+    import csv
+    import io
+    from datetime import datetime
+
+    shared_full = material_factory(
+        code="LEDGER-GY-FULL", name="台账同名原料", material_type="FULL_PACKAGE"
+    )
+    shared_bulk = material_factory(
+        code="LEDGER-GY0", name="台账同名原料", material_type="BULK"
+    )
+    other = material_factory(
+        code="LEDGER-OTHER", name="台账其他原料", material_type="BULK"
+    )
+    create_sampled_lot(
+        client,
+        admin_headers,
+        shared_full["id"],
+        "ledger-group-full",
+        "LOT-GROUP-FULL",
+        package_weight="50.000",
+    )
+    create_sampled_lot(
+        client,
+        admin_headers,
+        other["id"],
+        "ledger-group-other",
+        "LOT-GROUP-OTHER",
+        actual_weight="8.000",
+    )
+    create_sampled_lot(
+        client,
+        admin_headers,
+        shared_bulk["id"],
+        "ledger-group-bulk",
+        "LOT-GROUP-BULK",
+        actual_weight="8.000",
+    )
+
+    entries = client.get("/api/ledger", headers=admin_headers).json()
+    assert len(entries) == 6
+    names = [entry["material"]["name"] for entry in entries]
+    blocks = [name for index, name in enumerate(names) if index == 0 or names[index - 1] != name]
+    assert len(blocks) == 2
+    assert set(blocks) == {"台账同名原料", "台账其他原料"}
+    shared_entries = [
+        entry for entry in entries if entry["material"]["name"] == "台账同名原料"
+    ]
+    shared_ids = [entry["material"]["id"] for entry in shared_entries]
+    assert len(shared_ids) == 4
+    assert shared_ids.count(shared_full["id"]) == 2
+    assert shared_ids.count(shared_bulk["id"]) == 2
+    occurred = [datetime.fromisoformat(entry["occurred_at"]) for entry in shared_entries]
+    assert occurred == sorted(occurred)
+
+    for selected in (shared_full, shared_bulk):
+        filtered = client.get(
+            "/api/ledger",
+            params={"material_id": selected["id"]},
+            headers=admin_headers,
+        ).json()
+        assert [entry["id"] for entry in filtered] == [
+            entry["id"] for entry in shared_entries
+        ]
+
+    exported = client.get("/api/ledger/export", headers=admin_headers)
+    assert exported.status_code == 200
+    rows = list(csv.reader(io.StringIO(exported.content.decode("utf-8-sig"))))[1:]
+    assert len(rows) == 6
+    exported_names = [row[4] for row in rows]
+    assert exported_names == names
+    assert [row[3] for row in rows if row[4] == "台账同名原料"] == [
+        entry["material"]["code"] for entry in shared_entries
+    ]
+    exported_blocks = [
+        name
+        for index, name in enumerate(exported_names)
+        if index == 0 or exported_names[index - 1] != name
+    ]
+    assert exported_blocks == blocks
+
+
+
 def test_config_defaults_permissions_validation_and_history_isolation(
     client, admin_headers, role_headers, material_factory, db_session
 ):

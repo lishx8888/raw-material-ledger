@@ -84,6 +84,17 @@ class InventoryLot(TimestampMixin, Base):
     pending_order_no: Mapped[str | None] = mapped_column(String(64))
     lot_number: Mapped[str] = mapped_column(String(100), nullable=False)
     package_weight: Mapped[Decimal] = mapped_column(QUANTITY, nullable=False)
+    packaging_mode: Mapped[MaterialType] = mapped_column(
+        Enum(
+            MaterialType,
+            native_enum=False,
+            create_constraint=True,
+            validate_strings=True,
+            length=20,
+            name="packaging_mode",
+        ),
+        nullable=False,
+    )
     status: Mapped[LotStatus] = mapped_column(
         Enum(
             LotStatus,

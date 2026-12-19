@@ -17,10 +17,12 @@ from app.schemas.issue import (
     IssuePreviewCreate,
     IssuePreviewResponse,
     IssueResponse,
+    IssueUpdate,
     ReturnCreate,
 )
 from app.schemas.operations import DeletionResponse
 from app.services.deletions import delete_issue
+from app.services.edits import update_issue
 from app.services.issue_serializers import serialize_issue
 from app.services.issues import (
     create_issue,
@@ -29,6 +31,7 @@ from app.services.issues import (
     preview_issue,
     return_issue,
 )
+from app.services.material_groups import group_material_ids
 
 
 router = APIRouter(prefix="/api/issues", tags=["领用与退料"])
@@ -55,7 +58,9 @@ def list_issues(
     if status_filter is not None:
         statement = statement.where(IssueOrder.status == status_filter)
     if material_id is not None:
-        statement = statement.where(IssueOrder.material_id == material_id)
+        statement = statement.where(
+            IssueOrder.material_id.in_(group_material_ids(db, material_id))
+        )
     if order_no and order_no.strip():
         statement = statement.where(IssueOrder.order_no.contains(order_no.strip()))
     orders = db.scalars(
@@ -67,6 +72,16 @@ def list_issues(
 @router.delete("/{issue_id}", response_model=DeletionResponse)
 def remove_issue(issue_id: int, _operator: AdminUser, db: DBSession) -> DeletionResponse:
     return delete_issue(db, issue_id)
+
+
+@router.patch("/{issue_id}", response_model=IssueResponse)
+def patch_issue(
+    issue_id: int,
+    payload: IssueUpdate,
+    operator: ProductionIssueUser,
+    db: DBSession,
+) -> IssueResponse:
+    return update_issue(db, issue_id, payload, operator)
 
 
 @router.get("/{issue_id}", response_model=IssueResponse)

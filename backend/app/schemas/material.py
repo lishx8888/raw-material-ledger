@@ -3,8 +3,6 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models.enums import MaterialType
-
 
 class MaterialValidators:
     @field_validator("code", check_fields=False)
@@ -50,7 +48,6 @@ class MaterialCreate(MaterialValidators, BaseModel):
 
     code: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=128)
-    material_type: MaterialType
     default_package_weight: Decimal | None = Field(
         default=None, gt=0, max_digits=14, decimal_places=3
     )
@@ -65,7 +62,6 @@ class MaterialUpdate(MaterialValidators, BaseModel):
 
     code: str | None = Field(default=None, min_length=1, max_length=64)
     name: str | None = Field(default=None, min_length=1, max_length=128)
-    material_type: MaterialType | None = None
     default_package_weight: Decimal | None = Field(
         default=None, gt=0, max_digits=14, decimal_places=3
     )
@@ -76,13 +72,17 @@ class MaterialUpdate(MaterialValidators, BaseModel):
 
     @model_validator(mode="after")
     def reject_required_nulls(self) -> "MaterialUpdate":
-        required_fields = {"code", "name", "material_type", "unit", "is_active"}
+        required_fields = {"code", "name", "unit", "is_active"}
         if any(
             field in self.model_fields_set and getattr(self, field) is None
             for field in required_fields
         ):
-            raise ValueError("原料编码、名称、类型、单位和启停状态不能为 null")
+            raise ValueError("原料编码、名称、单位和启停状态不能为 null")
         return self
+
+
+class MaterialDeleteResponse(BaseModel):
+    message: str
 
 
 class MaterialResponse(BaseModel):
@@ -91,7 +91,6 @@ class MaterialResponse(BaseModel):
     id: int
     code: str
     name: str
-    material_type: MaterialType
     default_package_weight: Decimal | None
     specification: str | None
     supplier: str | None

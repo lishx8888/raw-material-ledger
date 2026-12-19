@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.models.enums import (
     InboundStatus,
     LotStatus,
+    MaterialType,
     PackageStatus,
     TransactionType,
 )
@@ -119,15 +120,20 @@ def create_initial_stock(
             operator_name=operator.full_name,
             remark=remark,
         )
+        packaging_mode = (
+            MaterialType.BULK
+            if len(payload.packages) == 1
+            else MaterialType.FULL_PACKAGE
+        )
         lot = InventoryLot(
             material=material,
             inbound_order=order,
             lot_number=payload.lot_number,
             package_weight=payload.package_weight,
+            packaging_mode=packaging_mode,
             status=LotStatus.CLOSED if expired else LotStatus.ACTIVE,
             production_date=payload.production_date,
             expiry_date=payload.expiry_date,
-            supplier_batch_number=payload.supplier_batch_number,
             supplier=payload.supplier,
             remark=remark,
         )
@@ -162,6 +168,7 @@ def create_initial_stock(
             event_data=json.dumps(
                 {
                     "initial": True,
+                    "packaging_mode": packaging_mode.value,
                     "packages": [
                         {
                             "package_id": package.id,

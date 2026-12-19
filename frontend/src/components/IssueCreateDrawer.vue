@@ -8,7 +8,9 @@ import { usePayloadRequestId } from '../composables/usePayloadRequestId'
 import { useAuthStore } from '../stores/auth'
 import type { IssuePreview, IssueRecord, Material, ReturnOrder } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
-import { currentDateTimeValue, DATETIME_VALUE_FORMAT, disableFutureDate, formatDate, formatDateTime, formatWeight, isWeightGreaterThan, normalizeWeight } from '../utils/format'
+import { DATETIME_VALUE_FORMAT, defaultIssueDateTimeValue, disableFutureDate, formatDate, formatDateTime, formatWeight, isWeightGreaterThan, normalizeWeight } from '../utils/format'
+import { materialTypeLabel } from '../utils/labels'
+import { groupMaterialsByName } from '../utils/materials'
 import IssueDetailContent from './IssueDetailContent.vue'
 import WeightMetrics from './WeightMetrics.vue'
 
@@ -16,7 +18,7 @@ const props = defineProps<{ modelValue: boolean; materials: Material[]; restoreR
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
 const auth = useAuthStore()
 const formRef = ref<FormInstance>()
-const form = reactive({ material_id: null as number | null, requested_weight: null as number | null, issued_at: currentDateTimeValue(), remark: '' })
+const form = reactive({ material_id: null as number | null, requested_weight: null as number | null, issued_at: defaultIssueDateTimeValue(), remark: '' })
 const preview = ref<IssuePreview | null>(null)
 const previewLoading = ref(false)
 const previewError = ref('')
@@ -25,7 +27,7 @@ const saving = ref(false)
 const submitError = ref('')
 const created = ref<IssueRecord | null>(null)
 const visible = computed({ get: () => props.modelValue, set: (value) => emit('update:modelValue', value) })
-const activeMaterials = computed(() => props.materials.filter((item) => item.is_active))
+const activeGroups = computed(() => groupMaterialsByName(props.materials).filter((group) => group.active))
 const canPost = computed(() => auth.hasRole(['ADMIN', 'WAREHOUSE', 'PRODUCTION']))
 const canPreview = computed(() => Boolean(form.material_id && form.requested_weight && form.requested_weight > 0 && form.issued_at) && !previewLoading.value && !saving.value)
 const canConfirm = computed(() => Boolean(preview.value?.can_issue && canPost.value && form.issued_at && !saving.value))
@@ -43,7 +45,7 @@ const { requestId, regenerate } = usePayloadRequestId(() => ({
 }))
 
 const rules: FormRules = {
-  material_id: [{ required: true, message: '请选择启用原料', trigger: 'change' }],
+  material_id: [{ required: true, message: '请选择启用原料名称', trigger: 'change' }],
   requested_weight: [{ required: true, message: '请输入生产需求量', trigger: 'blur' }],
   issued_at: [{ required: true, message: '请选择领用业务时间', trigger: 'change' }],
   remark: [{ max: 500, message: '备注不能超过500个字符', trigger: 'blur' }],
@@ -51,9 +53,12 @@ const rules: FormRules = {
 
 function reset() {
   const restored = props.restoreReturn
-  form.material_id = restored?.material.id || null
+  const restoredGroup = restored
+    ? groupMaterialsByName(props.materials).find((group) => group.members.some((item) => item.id === restored.material.id))
+    : null
+  form.material_id = restoredGroup?.representative.id ?? restored?.material.id ?? null
   form.requested_weight = restored?.issue_requested_weight ? Number(restored.issue_requested_weight) : null
-  form.issued_at = restored?.issue_issued_at ? dayjs(restored.issue_issued_at).format(DATETIME_VALUE_FORMAT) : currentDateTimeValue()
+  form.issued_at = restored?.issue_issued_at ? dayjs(restored.issue_issued_at).format(DATETIME_VALUE_FORMAT) : defaultIssueDateTimeValue()
   form.remark = ''
   preview.value = null
   previewError.value = ''
@@ -128,14 +133,15 @@ watch(() => props.modelValue, (open) => { if (open) reset() })
   <el-drawer v-model="visible" size="960px" :title="created ? '领用过账结果' : (restoreReturn ? '补录领用并恢复退料' : '新建领用')" :close-on-click-modal="false">
     <template v-if="!created">
       <section class="issue-step">
-        <div class="issue-step__heading"><span>01</span><div><h3>录入生产需求</h3><p>原料或需求量变化后，旧试算结果立即失效。</p></div></div>
+        <div class="issue-step__heading"><span>01</span><div><h3>录入生产需求</h3><p>按原料名称统一领用；原料名称或需求量变化后，旧试算结果立即失效。</p></div></div>
+        <el-alert type="info" title="领用按原料名称统一：同名不同编码的可用包装会一起按整包装自动选包，无需指定具体编码；包装规格以批次实际规格为准。" show-icon :closable="false" />
         <el-alert v-if="restoreReturn" type="warning" :title="`将恢复原领用单号 ${restoreReturn.issue_order_no}，并重新关联退料单 ${restoreReturn.order_no}；退料数量按新领用方案自动重算。`" show-icon :closable="false" style="margin-bottom: 16px" />
         <el-alert v-if="!canPost" type="info" title="当前角色可试算和查看方案，但仅系统管理员、仓库管理员和生产/乳化员可确认过账" show-icon :closable="false" />
         <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @submit.prevent="runPreview">
           <div class="form-grid">
-            <el-form-item label="启用原料" prop="material_id" required>
-              <el-select v-model="form.material_id" class="full-control" filterable placeholder="选择领用原料" :disabled="Boolean(restoreReturn) || previewLoading || saving">
-                <el-option v-for="material in activeMaterials" :key="material.id" :value="material.id" :label="`${material.code} / ${material.name}`" />
+            <el-form-item label="启用原料名称" prop="material_id" required>
+              <el-select v-model="form.material_id" class="full-control" filterable placeholder="选择领用原料名称（同名不同编码自动选包）" :disabled="Boolean(restoreReturn) || previewLoading || saving">
+                <el-option v-for="group in activeGroups" :key="group.representative.id" :value="group.representative.id" :label="group.label" />
               </el-select>
             </el-form-item>
             <el-form-item label="生产需求量 D（kg）" prop="requested_weight" required>
@@ -157,7 +163,7 @@ watch(() => props.modelValue, (open) => { if (open) reset() })
       <el-alert v-else-if="previewInvalidated" type="warning" title="原料或需求量已变化，旧方案不可再用于过账，请重新试算" show-icon :closable="false" />
 
       <section v-if="preview" class="issue-step issue-step--preview">
-        <div class="issue-step__heading"><span>02</span><div><h3>核对试算方案</h3><p>按近效期先出及包装规则生成，优先领用上次退料的同批次同包装，用完再开下一包装，W - D = R。</p></div></div>
+        <div class="issue-step__heading"><span>02</span><div><h3>核对试算方案</h3><p>同名各编码的可用包装一起按先进先出（入库时间先后）及包装规则生成，优先领用上次退料的同批次同包装，用完再开下一包装，W - D = R。</p></div></div>
         <WeightMetrics :items="[
           { label: '需求量 D', value: preview.requested_weight, tone: 'primary' },
           { label: '实际领取 W', value: preview.actual_weight, tone: 'primary' },
@@ -170,7 +176,14 @@ watch(() => props.modelValue, (open) => { if (open) reset() })
         <el-alert v-if="preview.sample_adjustments.length" class="preview-alert" type="warning" :title="sampleAdjustmentText(preview.sample_adjustments)" show-icon :closable="false" />
         <el-table :data="preview.packages" row-key="package_id" size="small" max-height="400">
           <el-table-column prop="sequence_no" label="顺序" width="64" align="center" />
+          <el-table-column label="原料 / 规格" min-width="170">
+            <template #default="{ row }">
+              <span class="cell-primary">{{ row.material_code }} / {{ row.material_name }}</span>
+              <span class="cell-secondary">{{ materialTypeLabel(row.packaging_mode) }} · {{ formatWeight(row.package_weight) }} kg/包</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="lot_number" label="批次" min-width="136" />
+          <el-table-column label="入库时间" width="148"><template #default="{ row }"><span class="numeric">{{ formatDateTime(row.received_at) }}</span></template></el-table-column>
           <el-table-column label="有效期" width="112"><template #default="{ row }"><span class="numeric">{{ formatDate(row.expiry_date) }}</span></template></el-table-column>
           <el-table-column label="包装" width="88"><template #default="{ row }">第 {{ row.package_no }} 包</template></el-table-column>
           <el-table-column label="时点余量（kg）" width="136" align="right"><template #default="{ row }"><span class="numeric">{{ formatWeight(row.current_weight) }}</span></template></el-table-column>

@@ -16,7 +16,6 @@ def initial_stock_payload(
         "lot_number": lot_number,
         "package_weight": package_weight,
         "supplier": "期初供应商",
-        "supplier_batch_number": f"SUP-{lot_number}",
         "production_date": str(date.today() - timedelta(days=30)),
         "expiry_date": str(date.today() + timedelta(days=expiry_days)),
         "remark": "上线盘点",

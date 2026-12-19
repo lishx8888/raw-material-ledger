@@ -11,14 +11,19 @@ from app.schemas.inventory import (
     InboundCreate,
     InboundDetailResponse,
     InboundListResponse,
+    InboundUpdate,
+    LotDetailResponse,
     SampleCreate,
+    SampleUpdate,
 )
 from app.schemas.operations import DeletionResponse
 from app.services.deletions import delete_inbound, delete_sample
+from app.services.edits import update_inbound, update_sample
 from app.services.inbounds import (
     create_inbound,
     get_inbound,
     inbound_load_options,
+    list_pending_samples,
     sample_inbound,
 )
 from app.services.serializers import serialize_inbound
@@ -61,11 +66,38 @@ def remove_inbound(
     return delete_inbound(db, inbound_id)
 
 
+@router.get("/samples/pending-reentry", response_model=list[LotDetailResponse])
+def list_pending_reentry_samples(
+    _current_user: CurrentUser, db: DBSession
+) -> list[LotDetailResponse]:
+    return list_pending_samples(db)
+
+
 @router.delete("/samples/{sample_id}", response_model=DeletionResponse)
 def remove_sample(
     sample_id: int, _operator: AdminUser, db: DBSession
 ) -> DeletionResponse:
     return delete_sample(db, sample_id)
+
+
+@router.patch("/samples/{sample_id}", response_model=InboundDetailResponse)
+def patch_sample(
+    sample_id: int,
+    payload: SampleUpdate,
+    operator: SamplerUser,
+    db: DBSession,
+) -> InboundDetailResponse:
+    return update_sample(db, sample_id, payload, operator)
+
+
+@router.patch("/{inbound_id}", response_model=InboundDetailResponse)
+def patch_inbound(
+    inbound_id: int,
+    payload: InboundUpdate,
+    operator: WarehouseUser,
+    db: DBSession,
+) -> InboundDetailResponse:
+    return update_inbound(db, inbound_id, payload, operator)
 
 
 @router.get("/{inbound_id}", response_model=InboundDetailResponse)

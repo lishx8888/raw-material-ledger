@@ -5,7 +5,8 @@ import { formatDate, formatDateTime, formatWeight } from '../utils/format'
 import {
   inboundStatusLabel,
   lotStatusLabel,
-  materialTypeLabel,
+  packagingCountLabel,
+  packagingCountTagType,
 } from '../utils/labels'
 import PackageTable from './PackageTable.vue'
 
@@ -29,14 +30,18 @@ const sampledPackageNo = computed(() => {
         <el-descriptions-item label="入库单号"><span class="numeric">{{ detail.order_no }}</span></el-descriptions-item>
         <el-descriptions-item label="入库时间"><span class="numeric">{{ formatDateTime(detail.received_at) }}</span></el-descriptions-item>
         <el-descriptions-item label="原料">{{ detail.material.code }} / {{ detail.material.name }}</el-descriptions-item>
-        <el-descriptions-item label="包装类型">{{ materialTypeLabel(detail.material.material_type) }}</el-descriptions-item>
-        <el-descriptions-item label="内部批号">{{ detail.lot_number }}</el-descriptions-item>
+        <el-descriptions-item label="包装类型">
+          <el-tag :type="packagingCountTagType(detail.package_count)" effect="plain" size="small">
+            {{ packagingCountLabel(detail.package_count) }}
+          </el-tag>
+          <span class="muted-text">（按包装数量：1 为单独包装，大于 1 为整包装）</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="原料/包材批号">{{ detail.lot_number }}</el-descriptions-item>
         <el-descriptions-item label="批次状态">{{ lotStatusLabel(detail.lot_status) }}</el-descriptions-item>
         <el-descriptions-item label="供应商">{{ detail.supplier || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="供应商批号">{{ detail.supplier_batch_number || '—' }}</el-descriptions-item>
         <el-descriptions-item label="生产日期">{{ formatDate(detail.production_date) }}</el-descriptions-item>
         <el-descriptions-item label="有效期">{{ formatDate(detail.expiry_date) }}</el-descriptions-item>
-        <el-descriptions-item label="批次包装规格">
+        <el-descriptions-item label="包装规格（kg/包）">
           <span class="weight-value">{{ formatWeight(detail.package_weight) }} kg/包</span>
         </el-descriptions-item>
         <el-descriptions-item label="包装数量">{{ detail.package_count }} 包</el-descriptions-item>
