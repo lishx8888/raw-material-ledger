@@ -22,7 +22,6 @@ const form = reactive({
   lot_number: '',
   package_weight: null as number | null,
   supplier: '',
-  supplier_batch_number: '',
   production_date: null as string | null,
   expiry_date: '',
   received_at: currentDateTimeValue(),
@@ -37,7 +36,6 @@ const { requestId, regenerate } = usePayloadRequestId(() => ({
   lot_number: form.lot_number.trim(),
   package_weight: normalizeWeight(form.package_weight),
   supplier: form.supplier.trim(),
-  supplier_batch_number: form.supplier_batch_number.trim() || null,
   production_date: form.production_date || null,
   expiry_date: form.expiry_date,
   received_at: form.received_at || null,
@@ -54,7 +52,6 @@ const rules: FormRules = {
   lot_number: [{ required: true, message: '请输入期初批号', trigger: 'blur' }, { max: 100, message: '批号不能超过100字', trigger: 'blur' }],
   package_weight: [{ required: true, message: '请输入批次规格', trigger: 'blur' }],
   supplier: [{ required: true, message: '请输入供应商', trigger: 'blur' }, { max: 128, message: '供应商不能超过128字', trigger: 'blur' }],
-  supplier_batch_number: [{ max: 100, message: '供应商批号不能超过100字', trigger: 'blur' }],
   production_date: [{ validator: validateDateOrder, trigger: 'change' }],
   expiry_date: [{ required: true, message: '请选择有效期', trigger: 'change' }, { validator: validateDateOrder, trigger: 'change' }],
   remark: [{ max: 500, message: '备注不能超过500字', trigger: 'blur' }],
@@ -74,7 +71,7 @@ function handleMaterialChange(id: number) {
 function addPackage() { if (form.packages.length < 10000) form.packages.push({ weight: null, opened: false }) }
 function removePackage(index: number) { if (form.packages.length > 1) form.packages.splice(index, 1) }
 function resetForm() {
-  Object.assign(form, { material_id: null, lot_number: '', package_weight: null, supplier: '', supplier_batch_number: '', production_date: null, expiry_date: '', received_at: currentDateTimeValue(), remark: '' })
+  Object.assign(form, { material_id: null, lot_number: '', package_weight: null, supplier: '', production_date: null, expiry_date: '', received_at: currentDateTimeValue(), remark: '' })
   form.packages = [{ weight: null, opened: false }]
   result.value = null; submitError.value = ''; regenerate(); formRef.value?.clearValidate()
 }
@@ -85,7 +82,6 @@ function buildPayload(): InitialStockCreate {
     lot_number: form.lot_number.trim(),
     package_weight: normalizeWeight(form.package_weight) as string,
     supplier: form.supplier.trim(),
-    supplier_batch_number: form.supplier_batch_number.trim() || null,
     production_date: form.production_date || null,
     expiry_date: form.expiry_date,
     received_at: form.received_at || null,
@@ -128,10 +124,9 @@ onMounted(loadMaterials)
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @submit.prevent="submit">
       <div class="form-grid">
         <el-form-item label="启用原料" prop="material_id" required><el-select v-model="form.material_id" class="full-control" filterable placeholder="选择初始化原料" :disabled="saving" @change="handleMaterialChange"><el-option v-for="item in activeMaterials" :key="item.id" :value="item.id" :label="`${item.code} / ${item.name}`" /></el-select></el-form-item>
-        <el-form-item label="期初批号" prop="lot_number" required><el-input v-model="form.lot_number" maxlength="100" placeholder="同一原料下不可重复" :disabled="saving" /></el-form-item>
-        <el-form-item label="批次规格（kg/包）" prop="package_weight" required><el-input-number v-model="form.package_weight" class="full-control" :min="0.001" :max="99999999999.999" :precision="3" :controls="false" :disabled="saving" /></el-form-item>
+        <el-form-item label="原料/包材批号" prop="lot_number" required><el-input v-model="form.lot_number" maxlength="100" placeholder="填写 COA 对应批号，同一原料下不可重复" :disabled="saving" /></el-form-item>
+        <el-form-item label="包装规格（kg/包）" prop="package_weight" required><el-input-number v-model="form.package_weight" class="full-control" :min="0.001" :max="99999999999.999" :precision="3" :controls="false" :disabled="saving" /></el-form-item>
         <el-form-item label="供应商" prop="supplier" required><el-input v-model="form.supplier" maxlength="128" :disabled="saving" /></el-form-item>
-        <el-form-item label="供应商批号（选填）" prop="supplier_batch_number"><el-input v-model="form.supplier_batch_number" maxlength="100" :disabled="saving" /></el-form-item>
         <el-form-item label="生产日期（选填）" prop="production_date"><el-date-picker v-model="form.production_date" class="full-control" type="date" value-format="YYYY-MM-DD" :disabled="saving" /></el-form-item>
         <el-form-item label="有效期" prop="expiry_date" required><el-date-picker v-model="form.expiry_date" class="full-control" type="date" value-format="YYYY-MM-DD" placeholder="选择有效期" :disabled="saving" /></el-form-item>
         <el-form-item label="初始化时间" prop="received_at"><el-date-picker v-model="form.received_at" class="full-control" type="datetime" :value-format="DATETIME_VALUE_FORMAT" :disabled-date="disableFutureDate" :disabled="saving" /></el-form-item>

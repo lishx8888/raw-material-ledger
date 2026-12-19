@@ -3,12 +3,12 @@ import io
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.config import get_settings
 from app.models.enums import TransactionType
-from app.models.inventory import InventoryLot
+from app.models.inventory import InventoryLot, Material
 from app.models.transaction import (
     InboundOrder,
     InventoryTransaction,
@@ -60,9 +60,20 @@ def ledger_load_options():
     )
 
 
+def _ledger_order_by():
+    """台账按原料名称归集：同名原料（可对应多个原料编码）连续排列，组内按发生时间升序。"""
+    return (
+        func.lower(Material.name),
+        Material.name,
+        InventoryTransaction.occurred_at,
+        InventoryTransaction.id,
+    )
+
+
 def _ledger_statement(filters: LedgerFilters):
     statement = (
         select(InventoryTransaction)
+        .join(Material, InventoryTransaction.material_id == Material.id)
         .where(InventoryTransaction.is_current.is_(True))
         .options(*ledger_load_options())
     )
@@ -76,8 +87,13 @@ def _ledger_statement(filters: LedgerFilters):
         )
         statement = statement.where(InventoryTransaction.occurred_at < end)
     if filters.material_id is not None:
+        target_name = (
+            select(Material.name)
+            .where(Material.id == filters.material_id)
+            .scalar_subquery()
+        )
         statement = statement.where(
-            InventoryTransaction.material_id == filters.material_id
+            func.lower(Material.name) == func.lower(target_name)
         )
     if filters.lot_number and filters.lot_number.strip():
         statement = statement.where(
@@ -198,7 +214,7 @@ def list_ledger(
     transactions = list(
         db.scalars(
             _ledger_statement(filters)
-            .order_by(InventoryTransaction.occurred_at.desc(), InventoryTransaction.id.desc())
+            .order_by(*_ledger_order_by())
             .offset(offset)
             .limit(limit)
         ).all()
@@ -230,7 +246,7 @@ def export_ledger(
     transactions = list(
         db.scalars(
             _ledger_statement(filters)
-            .order_by(InventoryTransaction.occurred_at, InventoryTransaction.id)
+            .order_by(*_ledger_order_by())
             .limit(MAX_EXPORT_ROWS + 1)
         ).all()
     )

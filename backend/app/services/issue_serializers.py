@@ -32,9 +32,19 @@ def serialize_issue_preview(plan: IssuePlan) -> IssuePreviewResponse:
                 lot_id=item.package.lot.id,
                 lot_number=item.package.lot.lot_number,
                 expiry_date=item.package.lot.expiry_date,
+                received_at=(
+                    item.package.lot.inbound_order.received_at
+                    if item.package.lot.inbound_order is not None
+                    else None
+                ),
                 opened=item.package.opened,
                 current_weight=item.package.current_weight,
                 issue_weight=item.weight,
+                material_id=item.package.lot.material.id,
+                material_code=item.package.lot.material.code,
+                material_name=item.package.lot.material.name,
+                packaging_mode=item.package.lot.packaging_mode,
+                package_weight=item.package.lot.package_weight,
             )
             for index, item in enumerate(plan.items, start=1)
         ],
@@ -152,6 +162,11 @@ def serialize_issue(order: IssueOrder) -> IssueResponse:
                 current_weight=detail.package.current_weight,
                 opened=detail.package.opened,
                 status=detail.package.status,
+                material_id=detail.lot.material.id,
+                material_code=detail.lot.material.code,
+                material_name=detail.lot.material.name,
+                packaging_mode=detail.lot.packaging_mode,
+                package_weight=detail.lot.package_weight,
             )
             for detail in details
         ],

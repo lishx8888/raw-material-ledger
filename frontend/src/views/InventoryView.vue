@@ -5,10 +5,12 @@ import { fetchStockLots, fetchStockPackages, fetchStockSummary } from '../api/op
 import { fetchMaterials } from '../api/resources'
 import AsyncState from '../components/AsyncState.vue'
 import LedgerPanel from '../components/LedgerPanel.vue'
+import MaterialLotStockTable from '../components/MaterialLotStockTable.vue'
 import type { LotStatus, Material, PackageStatus, StockLot, StockPackage, StockSummary } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
 import { formatDate, formatWeight } from '../utils/format'
-import { lotStatusLabel, packageStatusLabel, packageTagType } from '../utils/labels'
+import { lotStatusLabel, packagingCountLabel, packagingCountTagType, packageStatusLabel, packageTagType } from '../utils/labels'
+import { groupMaterialsByName } from '../utils/materials'
 
 type StockTab = 'summary' | 'lots' | 'packages' | 'ledger'
 const activeTab = ref<StockTab>('summary')
@@ -19,6 +21,8 @@ const packageRows = ref<StockPackage[]>([])
 const loading = ref(false)
 const error = ref('')
 const materialError = ref('')
+const dataVersion = ref(0)
+const expandedSummaryKeys = ref<string[]>([])
 let sequence = 0
 const filters = reactive({
   materialId: null as number | null,
@@ -29,6 +33,39 @@ const filters = reactive({
 })
 const currentCount = computed(() => activeTab.value === 'summary' ? summaryRows.value.length : activeTab.value === 'lots' ? lotRows.value.length : activeTab.value === 'packages' ? packageRows.value.length : 0)
 const hasFilters = computed(() => Boolean(filters.materialId || filters.lotId || filters.lotNumber.trim() || filters.lotStatus || filters.packageStatus))
+const groupedMaterials = computed(() => groupMaterialsByName(materials.value))
+const selectedMaterialName = computed(() => materials.value.find((item) => item.id === filters.materialId)?.name || '')
+
+function rowMembers(row: StockSummary): Material[] {
+  return row.members?.length ? row.members : [row.material]
+}
+function rowCodes(row: StockSummary) {
+  return rowMembers(row).map((item) => item.code).join('、')
+}
+function rowActive(row: StockSummary) {
+  return rowMembers(row).some((item) => item.is_active)
+}
+function rowAllActive(row: StockSummary) {
+  return rowMembers(row).every((item) => item.is_active)
+}
+function rowStatusText(row: StockSummary) {
+  return rowAllActive(row) ? '启用' : rowActive(row) ? '部分启用' : '停用'
+}
+function rowStatusTag(row: StockSummary): 'success' | 'warning' | 'info' {
+  return rowAllActive(row) ? 'success' : rowActive(row) ? 'warning' : 'info'
+}
+function stockMaterialParams(): { material_name?: string; material_id?: number } {
+  if (!filters.materialId) return {}
+  return selectedMaterialName.value ? { material_name: selectedMaterialName.value } : { material_id: filters.materialId }
+}
+
+function summaryRowKey(row: StockSummary) {
+  return String(row.material.id)
+}
+
+function handleSummaryExpandChange(_row: StockSummary, expandedRows: StockSummary[]) {
+  expandedSummaryKeys.value = expandedRows.map((item) => String(item.material.id))
+}
 
 async function loadCurrent() {
   if (activeTab.value === 'ledger') return
@@ -37,12 +74,21 @@ async function loadCurrent() {
   loading.value = true
   error.value = ''
   try {
-    if (tab === 'summary') summaryRows.value = await fetchStockSummary(filters.materialId || undefined)
-    else if (tab === 'lots') lotRows.value = await fetchStockLots({ material_id: filters.materialId || undefined, lot_id: filters.lotId || undefined, lot_number: filters.lotNumber.trim() || undefined, status: filters.lotStatus || undefined })
-    else packageRows.value = await fetchStockPackages({ material_id: filters.materialId || undefined, lot_id: filters.lotId || undefined, lot_number: filters.lotNumber.trim() || undefined, status: filters.packageStatus || undefined })
+    if (tab === 'summary') {
+      summaryRows.value = await fetchStockSummary({ material_id: filters.materialId || undefined, group_by: 'name' })
+      // 选中原料名称筛选时自动展开该名称组的批号库存明细
+      expandedSummaryKeys.value = filters.materialId ? summaryRows.value.map((item) => String(item.material.id)) : []
+    }
+    else if (tab === 'lots') lotRows.value = await fetchStockLots({ ...stockMaterialParams(), lot_id: filters.lotId || undefined, lot_number: filters.lotNumber.trim() || undefined, status: filters.lotStatus || undefined })
+    else packageRows.value = await fetchStockPackages({ ...stockMaterialParams(), lot_id: filters.lotId || undefined, lot_number: filters.lotNumber.trim() || undefined, status: filters.packageStatus || undefined })
   } catch (reason) {
     if (current === sequence) error.value = getErrorMessage(reason, '库存数据加载失败')
-  } finally { if (current === sequence) loading.value = false }
+  } finally {
+    if (current === sequence) {
+      loading.value = false
+      dataVersion.value += 1
+    }
+  }
 }
 
 function reset() {
@@ -69,7 +115,7 @@ onMounted(async () => {
 
     <template v-if="activeTab !== 'ledger'">
       <section class="toolbar" aria-label="库存筛选">
-        <div class="toolbar__field"><label for="stock-material">原料</label><el-select id="stock-material" v-model="filters.materialId" clearable filterable placeholder="全部原料" style="width: 220px" @change="loadCurrent"><el-option v-for="item in materials" :key="item.id" :value="item.id" :label="`${item.code} / ${item.name}`" /></el-select></div>
+        <div class="toolbar__field"><label for="stock-material">原料名称</label><el-select id="stock-material" v-model="filters.materialId" clearable filterable placeholder="全部原料名称" style="width: 240px" @change="loadCurrent"><el-option v-for="group in groupedMaterials" :key="group.representative.id" :value="group.representative.id" :label="group.label" /></el-select></div>
         <template v-if="activeTab !== 'summary'">
           <div class="toolbar__field"><label for="stock-lot">批号</label><el-input id="stock-lot" v-model="filters.lotNumber" clearable placeholder="批次关键词" style="width: 168px" @keyup.enter="loadCurrent" @clear="loadCurrent" /></div>
           <div class="toolbar__field"><label for="stock-lot-id">批次 ID</label><el-input-number id="stock-lot-id" v-model="filters.lotId" :min="1" :precision="0" :controls="false" placeholder="选填" style="width: 120px" /></div>
@@ -82,22 +128,36 @@ onMounted(async () => {
       <AsyncState :loading="loading && !currentCount" :error="currentCount ? '' : error" :empty="!loading && !error && !currentCount" empty-text="当前筛选条件下暂无库存数据" loading-text="正在汇总真实库存…" @retry="loadCurrent">
         <template #empty-action><el-button v-if="hasFilters" @click="reset">清除筛选</el-button></template>
         <section class="table-panel">
-          <div class="table-panel__header"><span>{{ activeTab === 'summary' ? '原料库存分类汇总' : activeTab === 'lots' ? '批次库存余额' : '逐包装库存余额' }}</span><span>数量单位：kg</span></div>
-          <el-table v-if="activeTab === 'summary'" v-loading="loading" :data="summaryRows" row-key="material.id" stripe>
-            <el-table-column label="原料" min-width="180" fixed="left"><template #default="{ row }"><span class="cell-primary">{{ row.material.code }}</span><span class="cell-secondary">{{ row.material.name }}</span></template></el-table-column>
+          <div class="table-panel__header"><span>{{ activeTab === 'summary' ? '原料库存分类汇总（按原料名称统一统计，展开行可查看同名各编码的批号、包装规格与包装数量明细）' : activeTab === 'lots' ? '批次库存余额' : '逐包装库存余额' }}</span><span>数量单位：kg</span></div>
+          <el-table
+            v-if="activeTab === 'summary'"
+            v-loading="loading"
+            :data="summaryRows"
+            :row-key="summaryRowKey"
+            :expand-row-keys="expandedSummaryKeys"
+            stripe
+            @expand-change="handleSummaryExpandChange"
+          >
+            <el-table-column type="expand" width="44">
+              <template #default="{ row }">
+                <MaterialLotStockTable :material-name="row.material.name" :refresh-token="dataVersion" />
+              </template>
+            </el-table-column>
+            <el-table-column label="原料名称 / 编码" min-width="220" fixed="left"><template #default="{ row }"><span class="cell-primary">{{ row.material.name }}</span><span class="cell-secondary">编码：{{ rowCodes(row) }}</span><span v-if="rowMembers(row).length > 1" class="cell-secondary">同名 {{ rowMembers(row).length }} 个编码</span></template></el-table-column>
             <el-table-column label="可用重量" width="144" align="right"><template #default="{ row }"><span class="weight-value stock-available">{{ formatWeight(row.available_weight) }}</span></template></el-table-column>
             <el-table-column label="待取样重量" width="144" align="right"><template #default="{ row }"><span class="numeric">{{ formatWeight(row.pending_sample_weight) }}</span></template></el-table-column>
             <el-table-column label="已领未退重量" width="152" align="right"><template #default="{ row }"><span class="numeric">{{ formatWeight(row.issued_unreturned_weight) }}</span></template></el-table-column>
             <el-table-column label="过期重量" width="144" align="right"><template #default="{ row }"><span class="weight-value stock-expired">{{ formatWeight(row.expired_weight) }}</span></template></el-table-column>
             <el-table-column label="库存总重量" width="152" align="right"><template #default="{ row }"><span class="weight-value">{{ formatWeight(row.total_weight) }}</span></template></el-table-column>
-            <el-table-column label="原料状态" width="96" align="center"><template #default="{ row }"><el-tag :type="row.material.is_active ? 'success' : 'info'" effect="plain">{{ row.material.is_active ? '启用' : '停用' }}</el-tag></template></el-table-column>
+            <el-table-column label="原料状态" width="96" align="center"><template #default="{ row }"><el-tag :type="rowStatusTag(row)" effect="plain">{{ rowStatusText(row) }}</el-tag></template></el-table-column>
             <template #empty><div class="empty-hint">暂无原料库存</div></template>
           </el-table>
           <el-table v-else-if="activeTab === 'lots'" v-loading="loading" :data="lotRows" row-key="id" stripe>
             <el-table-column label="批次 / 原料" min-width="200" fixed="left"><template #default="{ row }"><span class="cell-primary">{{ row.lot_number }}</span><span class="cell-secondary">{{ row.material.code }} / {{ row.material.name }}</span></template></el-table-column>
             <el-table-column label="状态" width="96" align="center"><template #default="{ row }"><el-tag :type="row.status === 'ACTIVE' ? 'success' : row.status === 'PENDING_SAMPLE' ? 'warning' : 'info'" effect="plain">{{ lotStatusLabel(row.status) }}</el-tag></template></el-table-column>
-            <el-table-column label="批次规格" width="136" align="right"><template #default="{ row }"><span class="numeric">{{ formatWeight(row.package_weight) }} kg/包</span></template></el-table-column>
-            <el-table-column prop="package_count" label="包装数" width="80" align="right" />
+            <el-table-column label="包装类型" width="100" align="center"><template #default="{ row }"><el-tag :type="packagingCountTagType(row.package_count)" effect="plain">{{ packagingCountLabel(row.package_count) }}</el-tag></template></el-table-column>
+            <el-table-column label="包装规格（kg/包）" width="156" align="right"><template #default="{ row }"><span class="numeric">{{ formatWeight(row.package_weight) }} kg/包</span></template></el-table-column>
+            <el-table-column prop="package_count" label="包装数量" width="88" align="right" />
             <el-table-column label="可用" width="128" align="right"><template #default="{ row }"><span class="weight-value stock-available">{{ formatWeight(row.available_weight) }}</span></template></el-table-column>
             <el-table-column label="待取样" width="128" align="right"><template #default="{ row }"><span class="numeric">{{ formatWeight(row.pending_sample_weight) }}</span></template></el-table-column>
             <el-table-column label="过期" width="128" align="right"><template #default="{ row }"><span class="weight-value stock-expired">{{ formatWeight(row.expired_weight) }}</span></template></el-table-column>

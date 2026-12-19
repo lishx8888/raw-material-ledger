@@ -8,10 +8,12 @@ import { fetchMaterials } from '../api/resources'
 import AsyncState from '../components/AsyncState.vue'
 import IssueCreateDrawer from '../components/IssueCreateDrawer.vue'
 import IssueDetailDrawer from '../components/IssueDetailDrawer.vue'
+import IssueEditDialog from '../components/IssueEditDialog.vue'
 import IssueTable from '../components/IssueTable.vue'
 import { useAuthStore } from '../stores/auth'
 import type { IssueRecord, IssueStatus, Material } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
+import { groupMaterialsByName } from '../utils/materials'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -26,10 +28,14 @@ const orderNo = ref('')
 const createOpen = ref(false)
 const detailOpen = ref(false)
 const selectedId = ref<number | null>(null)
+const editOpen = ref(false)
+const editingIssue = ref<IssueRecord | null>(null)
 const canPost = computed(() => auth.hasRole(['ADMIN', 'WAREHOUSE', 'PRODUCTION']))
+const canEdit = computed(() => auth.hasRole(['ADMIN', 'WAREHOUSE', 'PRODUCTION']))
 const canDelete = computed(() => auth.hasRole(['ADMIN']))
 const deletingId = ref<number | null>(null)
 const hasFilters = computed(() => Boolean(status.value || materialId.value || orderNo.value.trim()))
+const materialGroups = computed(() => groupMaterialsByName(materials.value))
 
 async function load() {
   if (loading.value) return
@@ -50,6 +56,7 @@ async function loadMaterials() {
 
 function reset() { status.value = ''; materialId.value = null; orderNo.value = ''; void load() }
 function detail(row: IssueRecord) { selectedId.value = row.id; detailOpen.value = true }
+function openEdit(row: IssueRecord) { if (!canEdit.value) return; editingIssue.value = row; editOpen.value = true }
 function goReturn(row: IssueRecord) { void router.push({ name: 'returns', query: { issue: String(row.id) } }) }
 
 async function removeIssue(row: IssueRecord) {
@@ -86,7 +93,7 @@ onMounted(() => { void load(); void loadMaterials() })
 
     <section class="toolbar" aria-label="领用记录筛选">
       <div class="toolbar__field"><label for="issue-status">状态</label><el-select id="issue-status" v-model="status" style="width: 136px" @change="load"><el-option label="全部状态" value="" /><el-option label="待领用" value="PENDING" /><el-option label="待退料" value="ISSUED" /><el-option label="部分退料" value="PARTIALLY_RETURNED" /><el-option label="已退料" value="RETURNED" /><el-option label="已关闭" value="CLOSED" /></el-select></div>
-      <div class="toolbar__field"><label for="issue-material">原料</label><el-select id="issue-material" v-model="materialId" filterable clearable placeholder="全部原料" style="width: 220px" @change="load"><el-option v-for="item in materials" :key="item.id" :value="item.id" :label="`${item.code} / ${item.name}`" /></el-select></div>
+      <div class="toolbar__field"><label for="issue-material">原料名称</label><el-select id="issue-material" v-model="materialId" filterable clearable placeholder="全部原料名称" style="width: 240px" @change="load"><el-option v-for="group in materialGroups" :key="group.representative.id" :value="group.representative.id" :label="group.label" /></el-select></div>
       <div class="toolbar__field"><label for="issue-order">领用单号</label><el-input id="issue-order" v-model="orderNo" clearable placeholder="输入单号关键词" style="width: 220px" @keyup.enter="load" @clear="load" /></div>
       <el-button type="primary" :icon="Search" :loading="loading" @click="load">查询</el-button><el-button :disabled="loading" @click="reset">重置</el-button>
     </section>
@@ -98,13 +105,14 @@ onMounted(() => { void load(); void loadMaterials() })
       <section class="table-panel">
         <div class="table-panel__header"><span>领用单与退料进度</span><el-button text :icon="RefreshRight" :loading="loading" @click="load">刷新</el-button></div>
         <IssueTable :rows="rows" :loading="loading" @detail="detail">
-          <template #actions="{ row }"><el-button text type="primary" @click="detail(row)">详情</el-button><el-button v-if="row.status === 'ISSUED' && !row.pending_reentry" text type="primary" @click="goReturn(row)">去退料</el-button><el-button v-if="canDelete" text type="danger" :loading="deletingId === row.id" @click="removeIssue(row)">删除</el-button></template>
+          <template #actions="{ row }"><el-button text type="primary" @click="detail(row)">详情</el-button><el-button v-if="canEdit" text type="primary" @click="openEdit(row)">编辑</el-button><el-button v-if="row.status === 'ISSUED' && !row.pending_reentry" text type="primary" @click="goReturn(row)">去退料</el-button><el-button v-if="canDelete" text type="danger" :loading="deletingId === row.id" @click="removeIssue(row)">删除</el-button></template>
         </IssueTable>
         <div class="table-panel__footer"><span>当前结果 {{ rows.length }} 条</span><span>{{ rows.length >= 200 ? '已达单次查询上限，请缩小筛选范围' : '详情展示包装消耗顺序及真实退料记录' }}</span></div>
       </section>
     </AsyncState>
     <IssueCreateDrawer v-model="createOpen" :materials="materials" @saved="load" />
     <IssueDetailDrawer v-model="detailOpen" :issue-id="selectedId" />
+    <IssueEditDialog v-model="editOpen" :issue="editingIssue" @saved="load" />
   </div>
 </template>
 

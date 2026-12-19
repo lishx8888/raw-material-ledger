@@ -263,6 +263,70 @@ def test_return_deletion_reopens_issue_and_allows_corrected_return(
     assert corrected.json()["return_order"]["request_id"] == "dre-corrected-return"
 
 
+def test_inbound_deletion_lists_pending_sample_and_allows_admin_delete(
+    client, admin_headers, role_headers, material_factory, db_session
+):
+    material = material_factory(code="DELETE-PENDING-SAMPLE")
+    _, sampled, issue, returned = create_chain(
+        client, admin_headers, material["id"], "dpend"
+    )
+    sample = sampled["sample"]
+
+    deleted = client.delete(f"/api/inbounds/{sampled['id']}", headers=admin_headers)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["pending_sample_count"] == 1
+
+    pending = client.get(
+        "/api/inbounds/samples/pending-reentry", headers=admin_headers
+    )
+    assert pending.status_code == 200, pending.text
+    rows = pending.json()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["id"] == sampled["lot_id"]
+    assert row["pending_reentry"] is True
+    assert row["inbound_order_id"] is None
+    assert row["inbound_order_no"] is None
+    assert row["material"]["id"] == material["id"]
+    assert row["lot_number"] == sampled["lot_number"]
+    assert row["sample"]["id"] == sample["id"]
+    assert row["sample"]["pending_reentry"] is True
+    assert row["sample"]["request_id"] == sample["request_id"]
+
+    viewer = client.get(
+        "/api/inbounds/samples/pending-reentry", headers=role_headers["viewer"]
+    )
+    assert viewer.status_code == 200, viewer.text
+    assert len(viewer.json()) == 1
+
+    denied = client.delete(
+        f"/api/inbounds/samples/{sample['id']}", headers=role_headers["warehouse"]
+    )
+    assert denied.status_code == 403
+
+    removed = client.delete(
+        f"/api/inbounds/samples/{sample['id']}", headers=admin_headers
+    )
+    assert removed.status_code == 200, removed.text
+    assert db_session.get(SampleRecord, sample["id"]) is None
+    after = client.get(
+        "/api/inbounds/samples/pending-reentry", headers=admin_headers
+    )
+    assert after.status_code == 200
+    assert after.json() == []
+
+    suspended_issue = client.get(
+        f"/api/issues/{issue['id']}", headers=admin_headers
+    ).json()
+    assert suspended_issue["pending_reentry"] is True
+    suspended_returns = client.get(
+        "/api/returns", params={"pending_reentry": True}, headers=admin_headers
+    ).json()
+    assert [item["id"] for item in suspended_returns] == [
+        returned["return_order"]["id"]
+    ]
+
+
 def test_all_deletion_endpoints_require_admin(
     client, admin_headers, role_headers, material_factory
 ):

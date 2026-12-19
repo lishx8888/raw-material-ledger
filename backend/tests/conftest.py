@@ -97,7 +97,6 @@ def material_factory(client, admin_headers):
         payload = {
             "code": code,
             "name": f"{code}原料",
-            "material_type": material_type,
             "default_package_weight": (
                 "165.000" if material_type == "FULL_PACKAGE" else None
             ),

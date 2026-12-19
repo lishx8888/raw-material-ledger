@@ -31,7 +31,7 @@ const router = createRouter({
           path: 'dashboard',
           name: 'dashboard',
           component: () => import('../views/DashboardView.vue'),
-          meta: { title: '工作台', description: '待办与库存重量概览' },
+          meta: { title: '工作台', description: '搜索并查看全部原料信息与库存重量' },
         },
         {
           path: 'materials',

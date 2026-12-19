@@ -43,7 +43,9 @@ def list_expiry(db: Session) -> list[ExpiryLotResponse]:
             InventoryLot.packages.any(InventoryPackage.current_weight > ZERO),
         )
         .options(
-            selectinload(InventoryLot.material), selectinload(InventoryLot.packages)
+            selectinload(InventoryLot.material),
+            selectinload(InventoryLot.packages),
+            selectinload(InventoryLot.inbound_order),
         )
         .order_by(InventoryLot.expiry_date, InventoryLot.id)
     ).all()

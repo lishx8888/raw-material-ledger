@@ -7,11 +7,20 @@ import type { InboundDetail } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
 import AsyncState from './AsyncState.vue'
 import InboundDetailContent from './InboundDetailContent.vue'
+import InboundEditDialog from './InboundEditDialog.vue'
+import SampleEditDialog from './SampleEditDialog.vue'
 
 const props = defineProps<{ modelValue: boolean; inboundId: number | null }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; changed: [] }>()
 const auth = useAuthStore()
 const canDelete = computed(() => auth.hasRole(['ADMIN']))
+const canEditInbound = computed(() => {
+  const value = detail.value
+  return Boolean(value && !value.order_no.startsWith('INI') && auth.hasRole(['ADMIN', 'WAREHOUSE']))
+})
+const canEditSample = computed(() => Boolean(detail.value?.sample && auth.hasRole(['ADMIN', 'SAMPLER'])))
+const editInboundOpen = ref(false)
+const editSampleOpen = ref(false)
 const removing = ref(false)
 const detail = ref<InboundDetail | null>(null)
 const loading = ref(false)
@@ -37,6 +46,11 @@ async function loadDetail() {
   } finally {
     if (sequence === requestSequence) loading.value = false
   }
+}
+
+function handleEdited() {
+  emit('changed')
+  void loadDetail()
 }
 
 async function removeSample() {
@@ -75,6 +89,18 @@ watch(
 </script>
 
 <style scoped>
+.drawer-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .drawer-danger-actions {
   display: flex;
   align-items: center;
@@ -99,10 +125,19 @@ watch(
       @retry="loadDetail"
     >
       <InboundDetailContent v-if="detail" :detail="detail" />
+      <div v-if="detail && (canEditInbound || (detail.sample && canEditSample))" class="drawer-edit-actions">
+        <span>纠错编辑将按新值重放该原料全部流水，旧版本保留用于审计。</span>
+        <div class="inline-actions">
+          <el-button v-if="canEditInbound" type="primary" plain @click="editInboundOpen = true">编辑入库单</el-button>
+          <el-button v-if="detail.sample && canEditSample" type="primary" plain @click="editSampleOpen = true">编辑取样记录</el-button>
+        </div>
+      </div>
       <div v-if="detail?.sample && canDelete" class="drawer-danger-actions">
         <span>仅用于纠正错误录入，关联后续记录会保留。</span>
         <el-button type="danger" plain :loading="removing" @click="removeSample">删除取样记录</el-button>
       </div>
     </AsyncState>
+    <InboundEditDialog v-model="editInboundOpen" :inbound="detail" @saved="handleEdited" />
+    <SampleEditDialog v-model="editSampleOpen" :inbound="detail" @saved="handleEdited" />
   </el-drawer>
 </template>

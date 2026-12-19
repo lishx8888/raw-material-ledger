@@ -7,11 +7,12 @@ import { deleteInbound, fetchInbounds, fetchMaterials } from '../api/resources'
 import AsyncState from '../components/AsyncState.vue'
 import InboundCreateDialog from '../components/InboundCreateDialog.vue'
 import InboundDetailDrawer from '../components/InboundDetailDrawer.vue'
+import InboundEditDialog from '../components/InboundEditDialog.vue'
 import { useAuthStore } from '../stores/auth'
 import type { InboundListItem, InboundStatus, Material } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
 import { formatDate, formatDateTime, formatWeight } from '../utils/format'
-import { inboundStatusLabel } from '../utils/labels'
+import { inboundStatusLabel, packagingCountLabel, packagingCountTagType } from '../utils/labels'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,7 +29,10 @@ const lotNumberFilter = ref('')
 const createDialogOpen = ref(false)
 const detailDrawerOpen = ref(false)
 const selectedInboundId = ref<number | null>(null)
+const editDialogOpen = ref(false)
+const editingInbound = ref<InboundListItem | null>(null)
 const canCreate = computed(() => auth.hasRole(['ADMIN', 'WAREHOUSE']))
+const canEdit = computed(() => auth.hasRole(['ADMIN', 'WAREHOUSE']))
 const canDelete = computed(() => auth.hasRole(['ADMIN']))
 const deletingId = ref<number | null>(null)
 const hasFilters = computed(() => Boolean(statusFilter.value || materialFilter.value || lotNumberFilter.value.trim()))
@@ -80,6 +84,16 @@ function openDetail(inbound: InboundListItem) {
   detailDrawerOpen.value = true
 }
 
+function isInitialInbound(inbound: InboundListItem) {
+  return inbound.order_no.startsWith('INI')
+}
+
+function openEdit(inbound: InboundListItem) {
+  if (!canEdit.value || isInitialInbound(inbound)) return
+  editingInbound.value = inbound
+  editDialogOpen.value = true
+}
+
 function goSampling(inbound: InboundListItem) {
   void router.push({ name: 'sampling', query: { inbound: String(inbound.id) } })
 }
@@ -88,7 +102,7 @@ async function removeInbound(inbound: InboundListItem) {
   if (!canDelete.value) return
   try {
     await ElMessageBox.confirm(
-      `将物理删除入库单 ${inbound.order_no} 及其全部流水版本。关联取样、领用和退料记录不会删除；无法重算的记录会标记为“待补录”并暂停计入库存。可使用“新建入库”重新录入相同原料和批号进行恢复。`,
+      `将物理删除入库单 ${inbound.order_no} 及其全部流水版本。关联取样、领用和退料记录不会删除；无法重算的记录会标记为“待补录”并暂停计入库存。保留的待补录取样记录可在“取样管理”页查看和删除；也可使用“新建入库”重新录入相同原料和批号进行恢复。`,
       '确认删除错误入库',
       { confirmButtonText: '物理删除', cancelButtonText: '取消', type: 'warning', confirmButtonClass: 'el-button--danger' },
     )
@@ -97,7 +111,8 @@ async function removeInbound(inbound: InboundListItem) {
   try {
     const result = await deleteInbound(inbound.id)
     const pending = result.pending_sample_count + result.pending_issue_count + result.pending_return_count
-    ElMessage.success(pending ? `${result.message}；${pending} 条关联记录待补录` : result.message)
+    const sampleTip = result.pending_sample_count ? '；待补录取样记录可在“取样管理”页查看或删除' : ''
+    ElMessage.success(pending ? `${result.message}；${pending} 条关联记录待补录${sampleTip}` : result.message)
     if (selectedInboundId.value === inbound.id) detailDrawerOpen.value = false
     await loadInbounds()
   } catch (error) {
@@ -129,7 +144,7 @@ onMounted(() => {
     <div class="page-heading">
       <div class="page-heading__copy">
         <h1>入库管理</h1>
-        <p>一次入库对应一种原料和一个批次；实际包装规格以本单批次填写值为准。</p>
+        <p>一次入库对应一种原料和一个批次；按包装规格（kg/包）× 包装数量（包）登记，包装数量为 1 视为单独包装，大于 1 视为整包装；实际领用始终按整个包装领取。</p>
       </div>
       <div class="page-heading__actions">
         <span v-if="!canCreate" class="permission-note">当前角色仅可查看入库记录</span>
@@ -162,12 +177,12 @@ onMounted(() => {
         </el-select>
       </div>
       <div class="toolbar__field">
-        <label for="inbound-lot">内部批号</label>
+        <label for="inbound-lot">原料/包材批号</label>
         <el-input
           id="inbound-lot"
           v-model="lotNumberFilter"
           clearable
-          placeholder="输入批号关键词"
+          placeholder="输入原料/包材批号关键词"
           style="width: 200px"
           @keyup.enter="loadInbounds"
           @clear="loadInbounds"
@@ -214,7 +229,7 @@ onMounted(() => {
           <el-button text :icon="RefreshRight" :loading="loading" @click="loadInbounds">刷新</el-button>
         </div>
         <el-table v-loading="loading" :data="inbounds" row-key="id" stripe>
-          <el-table-column label="入库单号 / 内部批号" min-width="208" fixed="left" show-overflow-tooltip>
+          <el-table-column label="入库单号 / 原料/包材批号" min-width="228" fixed="left" show-overflow-tooltip>
             <template #default="{ row }">
               <span class="cell-primary numeric">{{ row.order_no }}</span>
               <span class="cell-secondary">{{ row.lot_number }}</span>
@@ -233,10 +248,19 @@ onMounted(() => {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="批次规格" width="136" align="right">
-            <template #default="{ row }"><span class="numeric">{{ formatWeight(row.package_weight) }} kg/包</span></template>
+          <el-table-column label="包装类型" width="100" align="center">
+            <template #default="{ row }">
+              <el-tag :type="packagingCountTagType(row.package_count)" effect="plain">
+                {{ packagingCountLabel(row.package_count) }}
+              </el-tag>
+            </template>
           </el-table-column>
-          <el-table-column label="包数" prop="package_count" width="72" align="right" />
+          <el-table-column label="包装规格（kg/包）" width="156" align="right">
+            <template #default="{ row }">
+              <span class="numeric">{{ formatWeight(row.package_weight) }} kg/包</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="包装数量（包）" prop="package_count" width="112" align="right" />
           <el-table-column label="入库总重（kg）" width="136" align="right">
             <template #default="{ row }"><span class="weight-value">{{ formatWeight(row.total_weight) }}</span></template>
           </el-table-column>
@@ -253,10 +277,11 @@ onMounted(() => {
             <template #default="{ row }"><span class="numeric">{{ formatDateTime(row.received_at) }}</span></template>
           </el-table-column>
           <el-table-column prop="operator_name" label="操作人" width="104" />
-          <el-table-column label="操作" width="204" fixed="right" align="center">
+          <el-table-column label="操作" width="264" fixed="right" align="center">
             <template #default="{ row }">
               <div class="inline-actions">
                 <el-button text type="primary" @click="openDetail(row)">详情</el-button>
+                <el-button v-if="canEdit && !isInitialInbound(row)" text type="primary" @click="openEdit(row)">编辑</el-button>
                 <el-button v-if="row.status === 'PENDING_SAMPLE'" text type="primary" @click="goSampling(row)">去取样</el-button>
                 <el-button v-if="canDelete" text type="danger" :loading="deletingId === row.id" @click="removeInbound(row)">删除</el-button>
               </div>
@@ -279,6 +304,7 @@ onMounted(() => {
       @saved="loadInbounds"
       @reload-materials="loadMaterials"
     />
+    <InboundEditDialog v-model="editDialogOpen" :inbound="editingInbound" @saved="loadInbounds" />
     <InboundDetailDrawer v-model="detailDrawerOpen" :inbound-id="selectedInboundId" @changed="loadInbounds" />
   </div>
 </template>

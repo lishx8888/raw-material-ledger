@@ -3,13 +3,14 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshRight } from '@element-plus/icons-vue'
-import { fetchConfigs, fetchInboundDetail, fetchInbounds, sampleInbound } from '../api/resources'
+import { deleteSample, fetchConfigs, fetchInboundDetail, fetchInbounds, fetchPendingSamples, sampleInbound } from '../api/resources'
 import AsyncState from '../components/AsyncState.vue'
 import PackageTable from '../components/PackageTable.vue'
 import { usePayloadRequestId } from '../composables/usePayloadRequestId'
 import { useAuthStore } from '../stores/auth'
-import type { InboundDetail, InboundListItem, SystemConfig } from '../types/api'
+import type { InboundDetail, InboundListItem, LotDetail, SystemConfig } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
+import { packagingCountLabel } from '../utils/labels'
 import {
   currentDateTimeValue,
   DATETIME_VALUE_FORMAT,
@@ -19,12 +20,16 @@ import {
   formatWeight,
   isWeightGreaterThan,
   subtractWeight,
+  toDateTimeValue,
 } from '../utils/format'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const queue = ref<InboundListItem[]>([])
+const pendingSamples = ref<LotDetail[]>([])
+const pendingSampleError = ref('')
+const removingSampleId = ref<number | null>(null)
 const configs = ref<SystemConfig[]>([])
 const pageLoading = ref(false)
 const pageError = ref('')
@@ -49,6 +54,7 @@ const { requestId, regenerate } = usePayloadRequestId(() => ({
 }))
 
 const canOperate = computed(() => auth.hasRole(['ADMIN', 'SAMPLER']))
+const canDeleteSample = computed(() => auth.hasRole(['ADMIN']))
 const sampleWeight = computed(
   () => configs.value.find((item) => item.key === 'sample_weight_kg')?.value || null,
 )
@@ -76,12 +82,17 @@ const canSubmit = computed(
     !saving.value,
 )
 
+function batchQuantityLabel(item: InboundListItem): string {
+  if (item.package_count === 1) return `单独包装 · ${formatWeight(item.package_weight)} kg`
+  return `整包装 · ${formatWeight(item.package_weight)} kg/包 × ${item.package_count} 包`
+}
+
 async function selectInbound(inbound: InboundListItem) {
   if (saving.value) return
   selectedInboundId.value = inbound.id
   selectedPackageId.value = null
   remark.value = ''
-  sampledAt.value = currentDateTimeValue()
+  sampledAt.value = toDateTimeValue(inbound.received_at) || currentDateTimeValue()
   submitError.value = ''
   completed.value = false
   await loadSelectedDetail()
@@ -109,7 +120,15 @@ async function refreshQueue() {
   queueRefreshing.value = true
   queueError.value = ''
   try {
-    queue.value = await fetchInbounds({ status: 'PENDING_SAMPLE', limit: 200 })
+    const [inbounds, pendingRows] = await Promise.all([
+      fetchInbounds({ status: 'PENDING_SAMPLE', limit: 200 }),
+      fetchPendingSamples().catch((error) => {
+        pendingSampleError.value = getErrorMessage(error, '待补录取样列表加载失败')
+        return [] as LotDetail[]
+      }),
+    ])
+    queue.value = inbounds
+    pendingSamples.value = pendingRows
   } catch (error) {
     queueError.value = getErrorMessage(error, '待取样列表刷新失败')
   } finally {
@@ -127,13 +146,19 @@ async function loadPage() {
   selectedInboundId.value = null
   selectedPackageId.value = null
   completed.value = false
+  pendingSampleError.value = ''
   try {
-    const [inbounds, configRows] = await Promise.all([
+    const [inbounds, configRows, pendingRows] = await Promise.all([
       fetchInbounds({ status: 'PENDING_SAMPLE', limit: 200 }),
       fetchConfigs(),
+      fetchPendingSamples().catch((error) => {
+        pendingSampleError.value = getErrorMessage(error, '待补录取样列表加载失败')
+        return [] as LotDetail[]
+      }),
     ])
     queue.value = inbounds
     configs.value = configRows
+    pendingSamples.value = pendingRows
     const requestedId = Number(route.query.inbound)
     const target = inbounds.find((item) => item.id === requestedId) || inbounds[0]
     if (target) await selectInbound(target)
@@ -151,6 +176,30 @@ async function continueNext() {
     detail.value = null
     selectedInboundId.value = null
     completed.value = false
+  }
+}
+
+async function removePendingSample(lot: LotDetail) {
+  if (!lot.sample || !canDeleteSample.value) return
+  try {
+    await ElMessageBox.confirm(
+      `将物理删除批次 ${lot.lot_number} 的取样记录及其全部流水版本。关联领用、退料不会删除；无法重算的记录会标记为“待补录”并暂停计入库存。如需恢复原批次，可按相同原料和批号重新入库后再取样。`,
+      '确认删除待补录取样',
+      { confirmButtonText: '物理删除', cancelButtonText: '取消', type: 'warning', confirmButtonClass: 'el-button--danger' },
+    )
+  } catch {
+    return
+  }
+  removingSampleId.value = lot.sample.id
+  pendingSampleError.value = ''
+  try {
+    const result = await deleteSample(lot.sample.id)
+    ElMessage.success(result.message)
+    pendingSamples.value = await fetchPendingSamples()
+  } catch (error) {
+    ElMessage.error(getErrorMessage(error, '删除取样失败'))
+  } finally {
+    removingSampleId.value = null
   }
 }
 
@@ -221,6 +270,55 @@ onMounted(loadPage)
         :closable="false"
       />
 
+      <section v-if="pendingSamples.length || pendingSampleError" class="table-panel pending-sample-panel" aria-label="待补录取样记录">
+        <div class="table-panel__header">
+          <span>待补录取样记录（原入库单已删除，暂停计入库存）</span>
+          <span>{{ pendingSamples.length }} 条</span>
+        </div>
+        <el-alert v-if="pendingSampleError" type="error" :title="pendingSampleError" show-icon :closable="false" />
+        <el-table :data="pendingSamples" row-key="id">
+          <el-table-column label="批次 / 原入库单" min-width="210">
+            <template #default="{ row }">
+              <span class="cell-primary">批次 {{ row.lot_number }}</span>
+              <span class="cell-secondary numeric">{{ row.pending_order_no ? `原入库单 ${row.pending_order_no} 已删除` : '原入库单已删除，可重新入库恢复' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="原料" min-width="150">
+            <template #default="{ row }">
+              <span class="cell-primary">{{ row.material.code }}</span>
+              <span class="cell-secondary">{{ row.material.name }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="包装类型 / 规格" min-width="170">
+            <template #default="{ row }">
+              <span class="numeric">{{ packagingCountLabel(row.package_count) }} · {{ formatWeight(row.package_weight) }} kg/包</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="取样时间" width="164">
+            <template #default="{ row }"><span class="numeric">{{ row.sample ? formatDateTime(row.sample.sampled_at) : '—' }}</span></template>
+          </el-table-column>
+          <el-table-column label="取样量（kg）" width="120" align="right">
+            <template #default="{ row }"><span class="numeric">{{ row.sample ? formatWeight(row.sample.sample_weight) : '—' }}</span></template>
+          </el-table-column>
+          <el-table-column label="取样人" width="110">
+            <template #default="{ row }">{{ row.sample?.operator_name || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="96" align="center">
+            <template #default><el-tag type="warning" effect="plain">待补录</el-tag></template>
+          </el-table-column>
+          <el-table-column label="操作" width="170" fixed="right" align="center">
+            <template #default="{ row }">
+              <el-button v-if="canDeleteSample" text type="danger" :loading="removingSampleId === row.sample?.id" @click="removePendingSample(row)">删除取样记录</el-button>
+              <span v-else class="muted-text">仅管理员可删除</span>
+            </template>
+          </el-table-column>
+          <template #empty><div class="empty-hint">暂无待补录取样记录</div></template>
+        </el-table>
+        <div class="table-panel__footer">
+          <span>待补录取样暂停计入库存；如需恢复原批次，可在入库管理按相同原料和批号重新入库，再重新取样。</span>
+        </div>
+      </section>
+
       <div class="sampling-layout">
         <aside class="sample-queue" aria-label="待取样入库单">
           <div class="sample-queue__header">
@@ -245,7 +343,7 @@ onMounted(loadPage)
               </span>
               <span class="queue-item__material">{{ item.material.code }} / {{ item.material.name }}</span>
               <span class="queue-item__numbers numeric">
-                {{ formatWeight(item.package_weight) }} kg/包 × {{ item.package_count }} 包
+                {{ batchQuantityLabel(item) }}
               </span>
               <span class="queue-item__date numeric">有效期 {{ formatDate(item.expiry_date) }}</span>
             </button>
@@ -270,7 +368,7 @@ onMounted(loadPage)
                 <div>
                   <span class="sample-document-heading__eyebrow numeric">{{ detail.order_no }}</span>
                   <h2>{{ detail.material.code }} / {{ detail.material.name }}</h2>
-                  <p>内部批号 {{ detail.lot_number }}</p>
+                  <p>原料/包材批号 {{ detail.lot_number }}</p>
                 </div>
                 <el-tag :type="detail.status === 'COMPLETED' ? 'success' : 'warning'" effect="plain">
                   {{ detail.status === 'COMPLETED' ? '取样已完成' : '待取样' }}
@@ -279,8 +377,12 @@ onMounted(loadPage)
 
               <dl class="batch-facts">
                 <div>
-                  <dt>{{ detail.material.material_type === 'BULK' ? '散料入库重量' : '本批次包装规格' }}</dt>
-                  <dd class="weight-value">{{ formatWeight(detail.package_weight) }} kg{{ detail.material.material_type === 'FULL_PACKAGE' ? '/包' : '' }}</dd>
+                  <dt>包装类型</dt>
+                  <dd>{{ packagingCountLabel(detail.package_count) }}</dd>
+                </div>
+                <div>
+                  <dt>包装规格（kg/包）</dt>
+                  <dd class="weight-value">{{ formatWeight(detail.package_weight) }} kg/包</dd>
                 </div>
                 <div>
                   <dt>包装数量</dt>
@@ -418,6 +520,10 @@ onMounted(loadPage)
   color: var(--text-muted);
   font-size: 12px;
   text-align: right;
+}
+
+.pending-sample-panel {
+  margin-bottom: 16px;
 }
 
 .sampling-layout {

@@ -285,47 +285,73 @@ def test_insufficient_stock_preview_and_confirm_leave_inventory_unchanged(
     assert package.status == PackageStatus.AVAILABLE
 
 
-def test_fefo_precedes_batch_specs_and_opened_precedes_unopened(
+def test_fifo_precedes_expiry_and_opened_precedes_unopened(
     client, admin_headers, material_factory
 ):
-    material = material_factory(code="ISSUE-FEFO")
-    early = create_sampled_lot(
-        client,
-        admin_headers,
-        material["id"],
-        "fefo-120",
-        "LOT-FEFO-120",
-        package_weight="120.000",
-        package_count=2,
-        expiry_days=20,
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from tests.stock_helpers import initial_stock_payload
+
+    tz = ZoneInfo("Asia/Shanghai")
+
+    def ago(**kwargs) -> datetime:
+        return datetime.now(tz) - timedelta(**kwargs)
+
+    material = material_factory(code="ISSUE-FIFO")
+    early = client.post(
+        "/api/initial-stocks",
+        json=initial_stock_payload(
+            material["id"],
+            "fifo-early",
+            "LOT-FIFO-EARLY",
+            [
+                {"weight": "120.000", "opened": True},
+                {"weight": "120.000", "opened": False},
+            ],
+            package_weight="120.000",
+            expiry_days=60,
+            received_at=ago(hours=10).isoformat(),
+        ),
+        headers=admin_headers,
     )
-    sooner = create_sampled_lot(
-        client,
-        admin_headers,
-        material["id"],
-        "fefo-165",
-        "LOT-FEFO-165",
-        package_weight="165.000",
-        expiry_days=10,
+    assert early.status_code == 201, early.text
+    early_body = early.json()
+    later = client.post(
+        "/api/initial-stocks",
+        json=initial_stock_payload(
+            material["id"],
+            "fifo-later",
+            "LOT-FIFO-LATER",
+            [{"weight": "165.000", "opened": True}],
+            package_weight="165.000",
+            expiry_days=10,
+            received_at=ago(hours=2).isoformat(),
+        ),
+        headers=admin_headers,
     )
+    assert later.status_code == 201, later.text
+    later_body = later.json()
     preview = client.post(
         "/api/issues/preview",
         json={"material_id": material["id"], "requested_weight": "300.000"},
         headers=admin_headers,
     ).json()
+    # 尽管后入库批次更近效期，仍先消耗最早入库的批次
     assert [item["lot_id"] for item in preview["packages"]] == [
-        sooner["lot_id"],
-        early["lot_id"],
-        early["lot_id"],
+        early_body["lot_id"],
+        early_body["lot_id"],
+        later_body["lot_id"],
     ]
-    early_packages = preview["packages"][1:]
+    early_packages = preview["packages"][:2]
     assert early_packages[0]["opened"] is True
     assert early_packages[1]["opened"] is False
-    assert early_packages[0]["issue_weight"] == "119.940"
+    assert early_packages[0]["issue_weight"] == "120.000"
     assert early_packages[1]["issue_weight"] == "120.000"
+    assert preview["packages"][2]["issue_weight"] == "165.000"
 
 
-def test_second_issue_prefers_last_returned_package_before_fefo(
+def test_second_issue_prefers_last_returned_package_before_fifo(
     client, admin_headers, material_factory
 ):
     from datetime import datetime, timedelta
@@ -451,3 +477,82 @@ def test_consecutive_issue_uses_previous_return_then_opens_next_package(
     ]
     assert insufficient["actual_weight"] == "294.940"
     assert insufficient["expected_return_weight"] == "144.940"
+
+
+def test_historical_issue_uses_return_that_happened_before_its_date(
+    client, admin_headers, material_factory
+):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from tests.stock_helpers import initial_stock_payload
+
+    tz = ZoneInfo("Asia/Shanghai")
+
+    def ago(**kwargs) -> datetime:
+        return datetime.now(tz) - timedelta(**kwargs)
+
+    material = material_factory(code="ISSUE-HIST-REUSE")
+    lot = client.post(
+        "/api/initial-stocks",
+        json=initial_stock_payload(
+            material["id"],
+            "hist-reuse-in",
+            "LOT-HIST-REUSE",
+            [
+                {"weight": "165.000", "opened": True},
+                {"weight": "165.000", "opened": False},
+                {"weight": "165.000", "opened": False},
+            ],
+            package_weight="165.000",
+            expiry_days=20,
+            received_at=ago(hours=10).isoformat(),
+        ),
+        headers=admin_headers,
+    ).json()
+    returned_package_id = lot["packages"][1]["id"]
+
+    first = client.post(
+        "/api/issues",
+        json={
+            "request_id": "hist-reuse-1",
+            "material_id": material["id"],
+            "requested_weight": "200.000",
+            "issued_at": ago(hours=8).isoformat(),
+        },
+        headers=admin_headers,
+    ).json()
+    client.post(
+        f"/api/issues/{first['id']}/return",
+        json={
+            "request_id": "hist-reuse-1-return",
+            "returned_at": ago(hours=7).isoformat(),
+        },
+        headers=admin_headers,
+    )
+
+    after_return = client.post(
+        "/api/issues/preview",
+        json={
+            "material_id": material["id"],
+            "requested_weight": "50.000",
+            "issued_at": ago(hours=6).isoformat(),
+        },
+        headers=admin_headers,
+    ).json()
+    assert [item["package_id"] for item in after_return["packages"]] == [
+        returned_package_id
+    ]
+    assert after_return["actual_weight"] == "130.000"
+
+    before_return = client.post(
+        "/api/issues/preview",
+        json={
+            "material_id": material["id"],
+            "requested_weight": "50.000",
+            "issued_at": ago(hours=7, minutes=30).isoformat(),
+        },
+        headers=admin_headers,
+    ).json()
+    assert before_return["packages"][0]["package_id"] == lot["packages"][2]["id"]
+    assert before_return["packages"][0]["opened"] is False
