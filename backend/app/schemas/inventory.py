@@ -1,0 +1,166 @@
+from datetime import date, datetime
+from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.models.enums import InboundStatus, LotStatus, PackageStatus
+from app.schemas.material import MaterialResponse
+
+
+class InboundCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(min_length=1, max_length=100)
+    material_id: int = Field(gt=0)
+    lot_number: str = Field(min_length=1, max_length=100)
+    supplier: str = Field(min_length=1, max_length=128)
+    supplier_batch_number: str | None = Field(default=None, max_length=100)
+    production_date: date | None = None
+    expiry_date: date
+    received_at: datetime | None = None
+    remark: str | None = Field(default=None, max_length=500)
+    package_weight: Decimal | None = Field(
+        default=None, gt=0, max_digits=14, decimal_places=3
+    )
+    package_count: int | None = Field(default=None, gt=0, le=100000)
+    actual_weight: Decimal | None = Field(
+        default=None, gt=0, max_digits=14, decimal_places=3
+    )
+
+    @field_validator("request_id", "lot_number", "supplier")
+    @classmethod
+    def normalize_required_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("必填文本不能为空")
+        return value
+
+    @field_validator("supplier_batch_number", "remark")
+    @classmethod
+    def normalize_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @model_validator(mode="after")
+    def validate_dates_and_quantity(self) -> "InboundCreate":
+        if self.production_date and self.expiry_date < self.production_date:
+            raise ValueError("有效期不能早于生产日期")
+        package_fields = (self.package_weight, self.package_count)
+        if any(value is not None for value in package_fields) and not all(
+            value is not None for value in package_fields
+        ):
+            raise ValueError("整包装入库必须同时提供包装规格和桶数")
+        if self.actual_weight is not None and any(
+            value is not None for value in package_fields
+        ):
+            raise ValueError("实际重量不能与整包装规格或桶数同时提供")
+        if self.actual_weight is None and all(
+            value is None for value in package_fields
+        ):
+            raise ValueError("请提供整包装规格和桶数，或散包装实际重量")
+        return self
+
+
+class SampleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(min_length=1, max_length=100)
+    package_id: int = Field(gt=0)
+    sampled_at: datetime | None = None
+    remark: str | None = Field(default=None, max_length=500)
+
+    @field_validator("request_id")
+    @classmethod
+    def normalize_request_id(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("request_id 不能为空")
+        return value
+
+    @field_validator("remark")
+    @classmethod
+    def normalize_remark(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
+
+class PackageResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    lot_id: int
+    package_no: int
+    initial_weight: Decimal
+    current_weight: Decimal
+    opened: bool
+    status: PackageStatus
+
+
+class SampleResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    request_id: str
+    lot_id: int
+    package_id: int
+    sample_weight: Decimal
+    sampled_at: datetime
+    operator_id: int
+    operator_name: str
+    remark: str | None
+    pending_reentry: bool
+
+
+class LotResponse(BaseModel):
+    id: int
+    inbound_order_id: int | None
+    pending_reentry: bool
+    lot_number: str
+    package_weight: Decimal
+    status: LotStatus
+    supplier: str | None
+    supplier_batch_number: str | None
+    production_date: date | None
+    expiry_date: date | None
+    remark: str | None
+    total_weight: Decimal
+    current_weight: Decimal
+    package_count: int
+    material: MaterialResponse
+
+
+class LotDetailResponse(LotResponse):
+    inbound_order_no: str | None
+    packages: list[PackageResponse]
+    sample: SampleResponse | None
+
+
+class InboundListResponse(BaseModel):
+    id: int
+    order_no: str
+    request_id: str
+    status: InboundStatus
+    received_at: datetime
+    remark: str | None
+    operator_id: int
+    operator_name: str
+    created_at: datetime
+    material: MaterialResponse
+    lot_id: int
+    lot_number: str
+    lot_status: LotStatus
+    package_weight: Decimal
+    supplier: str | None
+    supplier_batch_number: str | None
+    production_date: date | None
+    expiry_date: date | None
+    total_weight: Decimal
+    current_weight: Decimal
+    package_count: int
+
+
+class InboundDetailResponse(InboundListResponse):
+    packages: list[PackageResponse]
+    sample: SampleResponse | None

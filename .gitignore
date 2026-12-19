@@ -1,0 +1,31 @@
+# 环境配置与密钥
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+*.db
+*.sqlite3
+
+# Node
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# 运行数据与备份
+backups/
+data/
+logs/
+
+# 编辑器与工具
+.vscode/
+.idea/
+.DS_Store
+.screenshots/

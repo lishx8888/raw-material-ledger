@@ -1,0 +1,567 @@
+import hashlib
+import json
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from uuid import uuid4
+
+from fastapi import HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, selectinload
+
+from app.config import get_settings
+from app.models.enums import (
+    InboundStatus,
+    LotStatus,
+    MaterialType,
+    PackageStatus,
+    TransactionType,
+)
+from app.models.inventory import InventoryLot, InventoryPackage, Material
+from app.models.transaction import (
+    InboundOrder,
+    InventoryTransaction,
+    InventoryTransactionPackage,
+    SampleRecord,
+)
+from app.models.user import SystemConfig, User
+from app.schemas.inventory import (
+    InboundCreate,
+    InboundDetailResponse,
+    LotDetailResponse,
+    SampleCreate,
+)
+from app.services.serializers import serialize_inbound, serialize_lot
+
+
+DEFAULT_SAMPLE_WEIGHT = Decimal("0.060")
+MAX_QUANTITY = Decimal("99999999999.999")
+QUANTUM = Decimal("0.001")
+
+
+def business_now() -> datetime:
+    return datetime.now(get_settings().timezone)
+
+
+def document_number(prefix: str) -> str:
+    return f"{prefix}{business_now():%Y%m%d}{uuid4().hex}"
+
+
+def inbound_load_options():
+    return (
+        selectinload(InboundOrder.lots).selectinload(InventoryLot.material),
+        selectinload(InboundOrder.lots).selectinload(InventoryLot.packages),
+        selectinload(InboundOrder.lots).selectinload(InventoryLot.sample_record),
+    )
+
+
+def lot_load_options():
+    return (
+        selectinload(InventoryLot.material),
+        selectinload(InventoryLot.packages),
+        selectinload(InventoryLot.sample_record),
+        selectinload(InventoryLot.inbound_order),
+    )
+
+
+def get_inbound(
+    db: Session, inbound_id: int, detail: bool = True
+) -> InboundDetailResponse:
+    order = db.scalar(
+        select(InboundOrder)
+        .where(InboundOrder.id == inbound_id)
+        .options(*inbound_load_options())
+    )
+    if order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="入库单不存在")
+    return serialize_inbound(order, detail=detail)
+
+
+def get_lot(db: Session, lot_id: int, detail: bool = True) -> LotDetailResponse:
+    lot = db.scalar(
+        select(InventoryLot)
+        .where(InventoryLot.id == lot_id)
+        .options(*lot_load_options())
+    )
+    if lot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="批次不存在")
+    return serialize_lot(lot, detail=detail)
+
+
+def _json_value(value):
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    raise TypeError(f"不支持的请求字段类型: {type(value)}")
+
+
+def request_fingerprint(data: dict) -> str:
+    canonical = json.dumps(
+        data,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=_json_value,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _inbound_fingerprint(payload: InboundCreate) -> str:
+    return request_fingerprint(payload.model_dump(exclude={"request_id"}))
+
+
+def _sample_fingerprint(inbound_id: int, payload: SampleCreate) -> str:
+    data = payload.model_dump(exclude={"request_id"})
+    data["inbound_id"] = inbound_id
+    return request_fingerprint(data)
+
+
+def _normalize_received_at(value: datetime | None) -> datetime:
+    settings = get_settings()
+    if value is None:
+        return business_now()
+    if value.tzinfo is None:
+        normalized = value.replace(tzinfo=settings.timezone)
+    else:
+        normalized = value.astimezone(settings.timezone)
+    if normalized > business_now():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="业务时间不能晚于当前时间",
+        )
+    return normalized
+
+
+def _find_inbound_by_request(db: Session, request_id: str) -> InboundOrder | None:
+    return db.scalar(
+        select(InboundOrder)
+        .where(InboundOrder.request_id == request_id)
+        .options(*inbound_load_options())
+    )
+
+
+def _handle_inbound_integrity_error(
+    db: Session,
+    payload: InboundCreate,
+    fingerprint: str,
+) -> InboundDetailResponse:
+    existing = _find_inbound_by_request(db, payload.request_id)
+    if existing is not None:
+        if existing.request_fingerprint == fingerprint:
+            return serialize_inbound(existing, detail=True)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="request_id 已用于其他入库请求",
+        )
+    duplicate_lot = db.scalar(
+        select(InventoryLot.id).where(
+            InventoryLot.material_id == payload.material_id,
+            InventoryLot.lot_number == payload.lot_number,
+        )
+    )
+    if duplicate_lot is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该原料批号已存在",
+        )
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="request_id 已用于其他库存流水或单据数据冲突",
+    )
+
+
+def create_inbound(
+    db: Session, payload: InboundCreate, operator: User
+) -> InboundDetailResponse:
+    fingerprint = _inbound_fingerprint(payload)
+    try:
+        existing = _find_inbound_by_request(db, payload.request_id)
+        if existing is not None:
+            if existing.request_fingerprint != fingerprint:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="request_id 已用于其他入库请求",
+                )
+            return serialize_inbound(existing, detail=True)
+
+        from app.services.replay import lock_material
+
+        material = lock_material(db, payload.material_id)
+        if not material.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="停用原料不能入库"
+            )
+        existing_lot = db.scalar(
+            select(InventoryLot)
+            .where(
+                InventoryLot.material_id == material.id,
+                InventoryLot.lot_number == payload.lot_number,
+            )
+            .options(
+                selectinload(InventoryLot.packages),
+                selectinload(InventoryLot.sample_record),
+            )
+        )
+        if existing_lot is not None and existing_lot.inbound_order_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="该原料批号已存在"
+            )
+
+        if material.material_type == MaterialType.FULL_PACKAGE:
+            if (
+                payload.package_weight is None
+                or payload.package_count is None
+                or payload.actual_weight is not None
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="整包装入库必须提供package_weight和package_count，不能提供actual_weight",
+                )
+            package_weight = payload.package_weight
+            package_count = payload.package_count
+            total_weight = package_weight * package_count
+        else:
+            if (
+                payload.actual_weight is None
+                or payload.package_weight is not None
+                or payload.package_count is not None
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="散包装入库只能提供actual_weight",
+                )
+            package_weight = payload.actual_weight
+            package_count = 1
+            total_weight = payload.actual_weight
+
+        if total_weight > MAX_QUANTITY:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="入库总重量超出允许范围"
+            )
+        received_at = _normalize_received_at(payload.received_at)
+        restoring = existing_lot is not None
+        order_no = (
+            existing_lot.pending_order_no
+            if restoring and existing_lot.pending_order_no
+            else document_number("INB")
+        )
+        order = InboundOrder(
+            order_no=order_no,
+            request_id=payload.request_id,
+            request_fingerprint=fingerprint,
+            status=InboundStatus.PENDING_SAMPLE,
+            received_at=received_at,
+            operator_id=operator.id,
+            operator_name=operator.full_name,
+            remark=payload.remark,
+        )
+        if restoring:
+            lot = existing_lot
+            lot.inbound_order = order
+            lot.pending_order_no = None
+            lot.package_weight = package_weight
+            lot.status = LotStatus.PENDING_SAMPLE
+            lot.supplier = payload.supplier
+            lot.supplier_batch_number = payload.supplier_batch_number
+            lot.production_date = payload.production_date
+            lot.expiry_date = payload.expiry_date
+            lot.remark = payload.remark
+            retained = sorted(lot.packages, key=lambda item: item.package_no)
+            packages = []
+            for index in range(1, package_count + 1):
+                package = (
+                    retained[index - 1]
+                    if index <= len(retained)
+                    else InventoryPackage(lot=lot, package_no=index)
+                )
+                package.initial_weight = package_weight
+                package.current_weight = package_weight
+                package.opened = False
+                package.is_retired = False
+                package.status = PackageStatus.PENDING_SAMPLE
+                packages.append(package)
+            for package in retained[package_count:]:
+                package.current_weight = Decimal("0.000")
+                package.opened = False
+                package.is_retired = True
+                package.status = PackageStatus.EMPTY
+            if lot.sample_record is not None:
+                lot.sample_record.pending_reentry = True
+        else:
+            lot = InventoryLot(
+                material=material,
+                inbound_order=order,
+                lot_number=payload.lot_number,
+                package_weight=package_weight,
+                status=LotStatus.PENDING_SAMPLE,
+                supplier=payload.supplier,
+                supplier_batch_number=payload.supplier_batch_number,
+                production_date=payload.production_date,
+                expiry_date=payload.expiry_date,
+                remark=payload.remark,
+            )
+            packages = [
+                InventoryPackage(
+                    lot=lot,
+                    package_no=index,
+                    initial_weight=package_weight,
+                    current_weight=package_weight,
+                    opened=False,
+                    status=PackageStatus.PENDING_SAMPLE,
+                )
+                for index in range(1, package_count + 1)
+            ]
+        db.add(order)
+        db.flush()
+
+        transaction = InventoryTransaction(
+            transaction_no=document_number("TXN"),
+            request_id=payload.request_id,
+            request_fingerprint=fingerprint,
+            material_id=material.id,
+            transaction_type=TransactionType.INBOUND,
+            action_code=TransactionType.INBOUND.value,
+            lot_id=lot.id,
+            quantity=total_weight,
+            occurred_at=received_at,
+            operator_id=operator.id,
+            operator_name=operator.full_name,
+            inbound_order_id=order.id,
+            remark=payload.remark,
+            event_data=json.dumps(
+                {
+                    "initial": order.order_no.startswith("INI"),
+                    "packages": [
+                        {
+                            "package_id": package.id,
+                            "weight": format(package.initial_weight, ".3f"),
+                            "opened": False,
+                        }
+                        for package in packages
+                    ],
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+        )
+        db.add(transaction)
+        db.flush()
+        transaction.root_transaction_id = transaction.id
+        transaction.package_details = [
+            InventoryTransactionPackage(
+                package_id=package.id,
+                lot_id=lot.id,
+                sequence_no=index,
+                weight=package.initial_weight,
+            )
+            for index, package in enumerate(packages, start=1)
+        ]
+        from app.services.replay import replay_material
+
+        replay_material(db, material.id, payload.request_id)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return _handle_inbound_integrity_error(db, payload, fingerprint)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+    return get_inbound(db, order.id, detail=True)
+
+
+def _configured_sample_weight(db: Session) -> Decimal:
+    configured = db.scalar(
+        select(SystemConfig.value).where(SystemConfig.key == "sample_weight_kg")
+    )
+    if configured is None:
+        return DEFAULT_SAMPLE_WEIGHT
+    try:
+        weight = Decimal(configured.strip())
+        if not weight.is_finite() or weight <= 0 or weight > MAX_QUANTITY:
+            raise InvalidOperation
+        quantized = weight.quantize(QUANTUM)
+        if quantized != weight:
+            raise InvalidOperation
+    except (InvalidOperation, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="sample_weight_kg 配置无效",
+        ) from None
+    return quantized
+
+
+def _handle_sample_integrity_error(
+    db: Session,
+    inbound_id: int,
+    payload: SampleCreate,
+    fingerprint: str,
+) -> InboundDetailResponse:
+    existing = db.scalar(
+        select(SampleRecord).where(SampleRecord.request_id == payload.request_id)
+    )
+    if existing is not None and existing.request_fingerprint == fingerprint:
+        return get_inbound(db, inbound_id, detail=True)
+    sampled_lot = db.scalar(
+        select(SampleRecord.id)
+        .join(InventoryLot, SampleRecord.lot_id == InventoryLot.id)
+        .where(InventoryLot.inbound_order_id == inbound_id)
+    )
+    if sampled_lot is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="该批次已取样，不能重复取样"
+        )
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="request_id 已用于其他库存流水或取样数据冲突",
+    )
+
+
+def sample_inbound(
+    db: Session,
+    inbound_id: int,
+    payload: SampleCreate,
+    operator: User,
+) -> InboundDetailResponse:
+    fingerprint = _sample_fingerprint(inbound_id, payload)
+    try:
+        existing = db.scalar(
+            select(SampleRecord).where(SampleRecord.request_id == payload.request_id)
+        )
+        if existing is not None:
+            if existing.request_fingerprint != fingerprint:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="request_id 已用于其他取样请求",
+                )
+            return get_inbound(db, inbound_id, detail=True)
+
+        lot = db.scalar(
+            select(InventoryLot)
+            .where(InventoryLot.inbound_order_id == inbound_id)
+            .with_for_update()
+        )
+        if lot is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="入库单不存在")
+        from app.services.replay import lock_material
+
+        lock_material(db, lot.material_id)
+        packages = list(
+            db.scalars(
+                select(InventoryPackage)
+                .where(InventoryPackage.lot_id == lot.id)
+                .order_by(InventoryPackage.package_no)
+                .with_for_update()
+            ).all()
+        )
+        existing_sample = db.scalar(
+            select(SampleRecord)
+            .where(SampleRecord.lot_id == lot.id)
+            .with_for_update()
+        )
+        if existing_sample is not None:
+            if (
+                existing_sample.request_id == payload.request_id
+                and existing_sample.request_fingerprint == fingerprint
+            ):
+                return get_inbound(db, inbound_id, detail=True)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="该批次已取样，不能重复取样",
+            )
+        if lot.status != LotStatus.PENDING_SAMPLE:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="批次当前状态不允许取样"
+            )
+        package = next(
+            (item for item in packages if item.id == payload.package_id), None
+        )
+        if package is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="取样包装不属于该入库批次",
+            )
+        sampled_at = _normalize_received_at(payload.sampled_at)
+        order = db.get(InboundOrder, inbound_id)
+        if sampled_at < order.received_at:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="取样时间不能早于入库时间",
+            )
+        if lot.expiry_date is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="批次缺少有效期"
+            )
+        if sampled_at.date() > lot.expiry_date:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="批次已过期，不能取样"
+            )
+        sample_weight = _configured_sample_weight(db)
+        if package.current_weight <= sample_weight:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="指定包装余量不足，无法取样",
+            )
+
+        package.current_weight = (package.current_weight - sample_weight).quantize(QUANTUM)
+        package.opened = True
+        for item in packages:
+            item.status = PackageStatus.AVAILABLE
+        lot.status = LotStatus.ACTIVE
+        order.status = InboundStatus.COMPLETED
+        sample = SampleRecord(
+            request_id=payload.request_id,
+            request_fingerprint=fingerprint,
+            lot=lot,
+            package=package,
+            sample_weight=sample_weight,
+            sampled_at=sampled_at,
+            operator_id=operator.id,
+            operator_name=operator.full_name,
+            remark=payload.remark,
+        )
+        db.add(sample)
+        db.flush()
+        transaction = InventoryTransaction(
+            transaction_no=document_number("TXN"),
+            request_id=payload.request_id,
+            request_fingerprint=fingerprint,
+            material_id=lot.material_id,
+            transaction_type=TransactionType.SAMPLE,
+            action_code=TransactionType.SAMPLE.value,
+            lot_id=lot.id,
+            quantity=sample_weight,
+            occurred_at=sampled_at,
+            operator_id=operator.id,
+            operator_name=operator.full_name,
+            sample_record_id=sample.id,
+            remark=payload.remark,
+        )
+        db.add(transaction)
+        db.flush()
+        transaction.root_transaction_id = transaction.id
+        transaction.package_details = [
+            InventoryTransactionPackage(
+                package_id=package.id,
+                lot_id=lot.id,
+                sequence_no=1,
+                weight=sample_weight,
+            )
+        ]
+        from app.services.replay import replay_material
+
+        replay_material(db, lot.material_id, payload.request_id)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return _handle_sample_integrity_error(db, inbound_id, payload, fingerprint)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+    return get_inbound(db, inbound_id, detail=True)
