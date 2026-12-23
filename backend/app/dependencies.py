@@ -6,8 +6,8 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models.enums import Role
 from app.models.user import User
+from app.permissions import Permission, user_has_permission
 from app.security import decode_access_token
 
 
@@ -41,24 +41,73 @@ def get_current_user(
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-def require_roles(*roles: Role):
-    def role_checker(current_user: CurrentUser) -> User:
-        if current_user.role not in roles:
+def require_permission(*permissions: Permission):
+    def permission_checker(current_user: CurrentUser) -> User:
+        if not user_has_permission(current_user, *permissions):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="没有执行此操作的权限",
             )
         return current_user
 
-    return role_checker
+    return permission_checker
 
 
-AdminUser = Annotated[User, Depends(require_roles(Role.ADMIN))]
-WarehouseUser = Annotated[
-    User, Depends(require_roles(Role.ADMIN, Role.WAREHOUSE))
+ViewUser = Annotated[User, Depends(require_permission(Permission.VIEW))]
+LedgerExportUser = Annotated[
+    User, Depends(require_permission(Permission.LEDGER_EXPORT))
 ]
-SamplerUser = Annotated[User, Depends(require_roles(Role.ADMIN, Role.SAMPLER))]
-ProductionIssueUser = Annotated[
-    User,
-    Depends(require_roles(Role.ADMIN, Role.WAREHOUSE, Role.PRODUCTION)),
+InboundCreateUser = Annotated[
+    User, Depends(require_permission(Permission.INBOUND_CREATE))
+]
+InboundEditUser = Annotated[
+    User, Depends(require_permission(Permission.INBOUND_EDIT))
+]
+InboundDeleteUser = Annotated[
+    User, Depends(require_permission(Permission.INBOUND_DELETE))
+]
+SampleCreateUser = Annotated[
+    User, Depends(require_permission(Permission.SAMPLE_CREATE))
+]
+SampleEditUser = Annotated[
+    User, Depends(require_permission(Permission.SAMPLE_EDIT))
+]
+SampleDeleteUser = Annotated[
+    User, Depends(require_permission(Permission.SAMPLE_DELETE))
+]
+IssueCreateUser = Annotated[
+    User, Depends(require_permission(Permission.ISSUE_CREATE))
+]
+IssueEditUser = Annotated[
+    User, Depends(require_permission(Permission.ISSUE_EDIT))
+]
+IssueDeleteUser = Annotated[
+    User, Depends(require_permission(Permission.ISSUE_DELETE))
+]
+IssuePickingUser = Annotated[
+    User, Depends(require_permission(Permission.VIEW, Permission.ISSUE_CREATE))
+]
+ReturnCreateUser = Annotated[
+    User, Depends(require_permission(Permission.RETURN_CREATE))
+]
+ReturnEditUser = Annotated[
+    User, Depends(require_permission(Permission.RETURN_EDIT))
+]
+ReturnDeleteUser = Annotated[
+    User, Depends(require_permission(Permission.RETURN_DELETE))
+]
+ExpireProcessUser = Annotated[
+    User, Depends(require_permission(Permission.EXPIRE_PROCESS))
+]
+InitialStockUser = Annotated[
+    User, Depends(require_permission(Permission.INITIAL_STOCK_CREATE))
+]
+MasterDataUser = Annotated[
+    User, Depends(require_permission(Permission.MASTER_MANAGE))
+]
+UserManageUser = Annotated[
+    User, Depends(require_permission(Permission.USER_MANAGE))
+]
+ConfigManageUser = Annotated[
+    User, Depends(require_permission(Permission.CONFIG_MANAGE))
 ]

@@ -14,6 +14,7 @@ from app.models.enums import (
     InboundStatus,
     IssueStatus,
     LotStatus,
+    MaterialCategory,
     PackageStatus,
     TransactionType,
 )
@@ -34,6 +35,7 @@ from app.services.issue_selection import (
     ZERO,
     quantize,
 )
+from app.services.material_groups import group_materials_for
 
 
 EVENT_PRIORITY = {
@@ -108,6 +110,8 @@ class TransactionSpec:
     occurred_at: datetime
     operator_id: int
     operator_name: str
+    operator_employee_id: int | None
+    recorder_name: str | None
     remark: str | None
     details: list[DetailSpec]
     inbound_order_id: int | None = None
@@ -135,11 +139,14 @@ class PendingExpiry:
     expired_at: datetime
     operator: User
     remark: str | None
+    operator_name: str | None = None
+    operator_employee_id: int | None = None
 
 
 @dataclass
 class ReplayResult:
     material: Material
+    materials: list[Material] = field(default_factory=list)
     packages: dict[int, PackageState] = field(default_factory=dict)
     lots: dict[int, LotState] = field(default_factory=dict)
     inbound_statuses: dict[int, InboundStatus] = field(default_factory=dict)
@@ -158,6 +165,16 @@ def lock_material(db: Session, material_id: int) -> Material:
     )
     if material is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="原料不存在")
+    group_ids = [item.id for item in group_materials_for(db, material)]
+    if len(group_ids) > 1:
+        list(
+            db.scalars(
+                select(Material)
+                .where(Material.id.in_(group_ids))
+                .order_by(Material.id)
+                .with_for_update()
+            ).all()
+        )
     return material
 
 
@@ -212,46 +229,58 @@ def _initial_event_data(
     order: InboundOrder,
     root: InventoryTransaction | None,
     packages: list[InventoryPackage],
-) -> tuple[str | None, list[dict]]:
+) -> tuple[str, list[dict]]:
+    """按当前单据与包装定义重建入库事件。
+
+    入库更正会直接修改 InboundOrder.received_at、批次包装规格和包装定义，
+    因此不能再沿用历史根流水的 event_data；包装是否开封沿用历史记录，
+    避免后续取样或领用造成的 opened 变化反过来改动入库事件。
+    """
+    stored: dict[int, dict] = {}
     if root is not None and root.event_data:
-        return root.event_data, json.loads(root.event_data)["packages"]
-    by_id = {package.id: package for package in packages}
-    details = sorted(
-        root.package_details if root is not None else [],
-        key=lambda item: item.sequence_no,
-    )
-    initial = order.order_no.startswith("INI")
-    values = []
-    for detail in details:
-        package = by_id.get(detail.package_id)
-        values.append(
-            {
-                "package_id": detail.package_id,
-                "weight": format(detail.weight, ".3f"),
-                "opened": bool(package.opened) if initial and package else False,
+        try:
+            stored = {
+                int(item["package_id"]): item
+                for item in json.loads(root.event_data).get("packages", [])
             }
-        )
-    if not values:
-        values = [
+        except (AttributeError, KeyError, TypeError, ValueError):
+            stored = {}
+    initial = order.order_no.startswith("INI")
+    active = sorted(
+        (package for package in packages if not package.is_retired),
+        key=lambda item: item.package_no,
+    )
+    values = []
+    for package in active:
+        previous = stored.get(package.id)
+        if previous is not None:
+            opened = bool(previous.get("opened", False))
+        else:
+            opened = bool(package.opened) if initial else False
+        values.append(
             {
                 "package_id": package.id,
                 "weight": format(package.initial_weight, ".3f"),
-                "opened": bool(package.opened) if initial else False,
+                "opened": opened,
             }
-            for package in sorted(packages, key=lambda item: item.package_no)
-        ]
-    return root.event_data if root is not None else None, values
+        )
+    event_data = json.dumps(
+        {"initial": initial, "packages": values},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return event_data, values
 
 
 def _load_events(
     db: Session,
-    material_id: int,
+    material_ids: list[int],
     pending_expiry: PendingExpiry | None,
 ) -> tuple[list[Event], list[InventoryTransaction]]:
     transactions = list(
         db.scalars(
             select(InventoryTransaction)
-            .where(InventoryTransaction.material_id == material_id)
+            .where(InventoryTransaction.material_id.in_(material_ids))
             .options(selectinload(InventoryTransaction.package_details))
             .order_by(InventoryTransaction.id)
         ).all()
@@ -261,7 +290,7 @@ def _load_events(
         db.scalars(
             select(InboundOrder)
             .join(InventoryLot, InventoryLot.inbound_order_id == InboundOrder.id)
-            .where(InventoryLot.material_id == material_id)
+            .where(InventoryLot.material_id.in_(material_ids))
             .options(
                 selectinload(InboundOrder.lots).selectinload(InventoryLot.packages)
             )
@@ -279,13 +308,15 @@ def _load_events(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"入库单{order.order_no}缺少入库流水",
             )
-        events.append(Event("INBOUND", root.occurred_at, order.id, order.request_id, order, root))
+        events.append(
+            Event("INBOUND", order.received_at, order.id, order.request_id, order, root)
+        )
 
     samples = list(
         db.scalars(
             select(SampleRecord)
             .join(InventoryLot, SampleRecord.lot_id == InventoryLot.id)
-            .where(InventoryLot.material_id == material_id)
+            .where(InventoryLot.material_id.in_(material_ids))
             .order_by(SampleRecord.id)
         ).all()
     )
@@ -302,7 +333,7 @@ def _load_events(
     issues = list(
         db.scalars(
             select(IssueOrder)
-            .where(IssueOrder.material_id == material_id)
+            .where(IssueOrder.material_id.in_(material_ids))
             .order_by(IssueOrder.id)
         ).all()
     )
@@ -321,7 +352,7 @@ def _load_events(
     returns = list(
         db.scalars(
             select(ReturnOrder)
-            .where(ReturnOrder.material_id == material_id)
+            .where(ReturnOrder.material_id.in_(material_ids))
             .order_by(ReturnOrder.id)
         ).all()
     )
@@ -378,7 +409,9 @@ def _issue_spec(
         quantity=result.actual_weight,
         occurred_at=issue.issued_at,
         operator_id=issue.issuer_id or issue.applicant_id,
-        operator_name=issue.issuer_name or issue.applicant_name,
+        operator_name=issue.applicant_name or issue.issuer_name or "—",
+        operator_employee_id=issue.applicant_employee_id,
+        recorder_name=issue.issuer_name or issue.applicant_name,
         remark=issue.remark,
         issue_order_id=issue.id,
         details=[
@@ -402,8 +435,16 @@ def _derived_expired_request_id(issue: IssueOrder, returned: ReturnOrder) -> str
     return f"EXPIRED-{digest}"
 
 
+def _state_inbound_timestamp(
+    package: PackageState, lots: dict[int, LotState]
+) -> float:
+    """先进先出排序键：优先按重放得到的入库业务时间，缺失时退回批次创建时间。"""
+    marker = lots[package.lot_id].received_at or package.lot.created_at
+    return _utc(marker).timestamp() if marker is not None else float("inf")
+
+
 def _select_from_states(
-    material: Material,
+    materials: list[Material],
     packages: dict[int, PackageState],
     lots: dict[int, LotState],
     requested_weight: Decimal,
@@ -414,10 +455,11 @@ def _select_from_states(
     requested_weight = quantize(requested_weight)
     today = _local_date(occurred_at)
     allowed_expired_package_ids = allowed_expired_package_ids or set()
+    active_material_ids = {item.id for item in materials if item.is_active}
     candidates = [
         package
         for package in packages.values()
-        if material.is_active
+        if package.lot.material_id in active_material_ids
         and lots[package.lot_id].status == LotStatus.ACTIVE
         and package.lot.expiry_date is not None
         and (
@@ -430,7 +472,7 @@ def _select_from_states(
     candidates.sort(
         key=lambda package: (
             (package.lot_id, package.id) != last_returned_package,
-            package.lot.expiry_date,
+            _state_inbound_timestamp(package, lots),
             package.lot_id,
             not package.opened,
             package.package.package_no,
@@ -460,6 +502,9 @@ def simulate_material(
     material = db.get(Material, material_id)
     if material is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="原料不存在")
+    materials = group_materials_for(db, material)
+    material_ids = [item.id for item in materials]
+    group_active = any(item.is_active for item in materials)
     packages = {
         package.id: PackageState(
             package=package,
@@ -473,20 +518,22 @@ def simulate_material(
         for package in db.scalars(
             select(InventoryPackage)
             .join(InventoryLot, InventoryPackage.lot_id == InventoryLot.id)
-            .where(InventoryLot.material_id == material_id)
+            .where(InventoryLot.material_id.in_(material_ids))
             .options(selectinload(InventoryPackage.lot))
         ).all()
     }
     lots = {
         lot.id: LotState(lot=lot)
         for lot in db.scalars(
-            select(InventoryLot).where(InventoryLot.material_id == material_id)
+            select(InventoryLot).where(InventoryLot.material_id.in_(material_ids))
         ).all()
     }
     for package in packages.values():
         package.lot = lots[package.lot_id].lot
-    result = ReplayResult(material=material, packages=packages, lots=lots)
-    all_events, all_transactions = _load_events(db, material_id, pending_expiry)
+    result = ReplayResult(
+        material=material, materials=materials, packages=packages, lots=lots
+    )
+    all_events, all_transactions = _load_events(db, material_ids, pending_expiry)
     current_manual_expiries = {
         transaction.request_id
         for transaction in all_transactions
@@ -530,11 +577,15 @@ def simulate_material(
             return invalid(status.HTTP_409_CONFLICT, "取样包装或批次待补录")
         if sample.lot.expiry_date is None:
             return invalid(status.HTTP_400_BAD_REQUEST, "批次缺少有效期")
+        is_packaging = (
+            lot_state.lot.material.material_category == MaterialCategory.PACKAGING
+        )
         weight = quantize(sample.sample_weight)
-        if package.current_weight <= weight:
-            return invalid(status.HTTP_409_CONFLICT, "指定包装余量不足，无法取样")
-        package.current_weight = quantize(package.current_weight - weight)
-        package.opened = True
+        if not is_packaging:
+            if package.current_weight <= weight:
+                return invalid(status.HTTP_409_CONFLICT, "指定包装余量不足，无法取样")
+            package.current_weight = quantize(package.current_weight - weight)
+            package.opened = True
         for item in packages.values():
             if item.lot_id == sample.lot_id and not item.package.is_retired:
                 item.status = PackageStatus.AVAILABLE
@@ -543,22 +594,25 @@ def simulate_material(
             result.inbound_statuses[sample.lot.inbound_order_id] = InboundStatus.COMPLETED
         result.pending_samples.discard(sample.id)
         key = (TransactionType.SAMPLE.value, "sample", sample.id)
-        result.transactions[key] = TransactionSpec(
-            key=key,
-            transaction_no=f"TXN-SAMPLE-{sample.id}",
-            request_id=sample.request_id,
-            request_fingerprint=sample.request_fingerprint,
-            material_id=material_id,
-            transaction_type=TransactionType.SAMPLE,
-            lot_id=sample.lot_id,
-            quantity=weight,
-            occurred_at=occurred_at,
-            operator_id=sample.operator_id,
-            operator_name=sample.operator_name,
-            remark=sample.remark,
-            sample_record_id=sample.id,
-            details=[DetailSpec(sample.package_id, sample.lot_id, 1, weight)],
-        )
+        if not is_packaging:
+            result.transactions[key] = TransactionSpec(
+                key=key,
+                transaction_no=f"TXN-SAMPLE-{sample.id}",
+                request_id=sample.request_id,
+                request_fingerprint=sample.request_fingerprint,
+                material_id=lot_state.lot.material_id,
+                transaction_type=TransactionType.SAMPLE,
+                lot_id=sample.lot_id,
+                quantity=weight,
+                occurred_at=occurred_at,
+                operator_id=sample.operator_id,
+                operator_name=sample.operator_name,
+                operator_employee_id=sample.operator_employee_id,
+                recorder_name=sample.recorder_name,
+                remark=sample.remark,
+                sample_record_id=sample.id,
+                details=[DetailSpec(sample.package_id, sample.lot_id, 1, weight)],
+            )
         primed_samples.add(sample.id)
         if _utc(occurred_at) != _utc(sample.sampled_at):
             result.sample_times[sample.id] = occurred_at
@@ -595,11 +649,11 @@ def simulate_material(
     for event in events:
         if event.kind == "INBOUND":
             order: InboundOrder = event.source
-            lot = next(lot for lot in order.lots if lot.material_id == material_id)
+            lot = next(lot for lot in order.lots if lot.id in lots)
             lot_state = lots[lot.id]
             lot_state.received_at = event.occurred_at
             initial = order.order_no.startswith("INI")
-            _, package_values = _initial_event_data(
+            inbound_event_data, package_values = _initial_event_data(
                 order, event.root, list(lot.packages)
             )
             by_id = {
@@ -640,17 +694,19 @@ def simulate_material(
                 transaction_no=event.root.transaction_no,
                 request_id=order.request_id,
                 request_fingerprint=order.request_fingerprint,
-                material_id=material_id,
+                material_id=lot.material_id,
                 transaction_type=TransactionType.INBOUND,
                 lot_id=lot.id,
                 quantity=quantize(sum((detail.weight for detail in details), ZERO)),
                 occurred_at=event.occurred_at,
                 operator_id=order.operator_id,
                 operator_name=order.operator_name,
+                operator_employee_id=order.operator_employee_id,
+                recorder_name=order.recorder_name,
                 remark=order.remark,
                 inbound_order_id=order.id,
                 details=details,
-                event_data=event.root.event_data,
+                event_data=inbound_event_data,
             )
             continue
 
@@ -697,7 +753,7 @@ def simulate_material(
                 )
 
             prime_pending_samples(event.occurred_at)
-            if not material.is_active:
+            if not group_active:
                 if can_suspend:
                     suspend_issue()
                     continue
@@ -710,7 +766,7 @@ def simulate_material(
                 else set()
             )
             items, actual, _ = _select_from_states(
-                material,
+                result.materials,
                 packages,
                 lots,
                 issue.requested_weight,
@@ -743,7 +799,7 @@ def simulate_material(
                     PackageStatus.ISSUED if expected > ZERO else PackageStatus.EMPTY
                 )
             result.transactions[(TransactionType.ISSUE.value, "issue", issue.id)] = _issue_spec(
-                material_id, issue, issue_result
+                issue.material_id, issue, issue_result
             )
             continue
 
@@ -774,13 +830,21 @@ def simulate_material(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="退料时间不能早于领用时间",
                 )
-            weight = issue_result.expected_return_weight
-            if weight <= ZERO:
+            expected_return = issue_result.expected_return_weight
+            if expected_return <= ZERO:
                 issue_result.returned_weight = ZERO
                 issue_result.status = IssueStatus.CLOSED
                 issue_result.closed_at = issue_result.order.issued_at
                 result.pending_returns.discard(returned.id)
                 continue
+            weight = expected_return
+            if returned.weight_overridden:
+                weight = quantize(returned.return_weight)
+                if weight > expected_return:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="退料数量超过当前应退数量，请先更正或删除退料单",
+                    )
             if not issue_result.items:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT, detail="领用流水缺少有效包装明细"
@@ -808,13 +872,15 @@ def simulate_material(
                 transaction_no=document_number("TXN"),
                 request_id=returned.request_id,
                 request_fingerprint=returned.request_fingerprint,
-                material_id=material_id,
+                material_id=returned.material_id,
                 transaction_type=TransactionType.RETURN,
                 lot_id=last.lot_id,
                 quantity=weight,
                 occurred_at=returned.returned_at,
                 operator_id=returned.operator_id,
                 operator_name=returned.operator_name,
+                operator_employee_id=returned.operator_employee_id,
+                recorder_name=returned.recorder_name,
                 remark=returned.remark,
                 return_order_id=returned.id,
                 details=[DetailSpec(last.package.id, last.lot_id, 1, weight)],
@@ -826,13 +892,15 @@ def simulate_material(
                     transaction_no=document_number("TXN"),
                     request_id=_derived_expired_request_id(issue_result.order, returned),
                     request_fingerprint=returned.request_fingerprint,
-                    material_id=material_id,
+                    material_id=returned.material_id,
                     transaction_type=TransactionType.EXPIRED,
                     lot_id=last.lot_id,
                     quantity=weight,
                     occurred_at=returned.returned_at,
                     operator_id=returned.operator_id,
                     operator_name=returned.operator_name,
+                    operator_employee_id=returned.operator_employee_id,
+                    recorder_name=returned.recorder_name,
                     remark="退料余料包装已过期",
                     return_order_id=returned.id,
                     details=[DetailSpec(last.package.id, last.lot_id, 1, weight)],
@@ -897,13 +965,23 @@ def simulate_material(
             transaction_no=transaction.transaction_no if transaction else document_number("TXN"),
             request_id=pending.request_id if pending else transaction.request_id,
             request_fingerprint=pending.fingerprint if pending else transaction.request_fingerprint,
-            material_id=material_id,
+            material_id=lot.material_id,
             transaction_type=TransactionType.EXPIRED,
             lot_id=lot_id,
             quantity=total,
             occurred_at=event.occurred_at,
             operator_id=pending.operator.id if pending else transaction.operator_id,
-            operator_name=pending.operator.full_name if pending else transaction.operator_name,
+            operator_name=(
+                (pending.operator_name or pending.operator.full_name)
+                if pending
+                else transaction.operator_name
+            ),
+            operator_employee_id=(
+                pending.operator_employee_id if pending else transaction.operator_employee_id
+            ),
+            recorder_name=(
+                pending.operator.full_name if pending else transaction.recorder_name
+            ),
             remark=pending.remark if pending else transaction.remark,
             details=details,
         )
@@ -921,6 +999,8 @@ def _signature(spec: TransactionSpec) -> tuple:
         _utc(spec.occurred_at),
         spec.operator_id,
         spec.operator_name,
+        spec.operator_employee_id,
+        spec.recorder_name,
         spec.remark,
         spec.inbound_order_id,
         spec.sample_record_id,
@@ -946,6 +1026,8 @@ def _existing_signature(transaction: InventoryTransaction) -> tuple:
         _utc(transaction.occurred_at),
         transaction.operator_id,
         transaction.operator_name,
+        transaction.operator_employee_id,
+        transaction.recorder_name,
         transaction.remark,
         transaction.inbound_order_id,
         transaction.sample_record_id,
@@ -978,6 +1060,8 @@ def _new_version(spec: TransactionSpec) -> InventoryTransaction:
         occurred_at=spec.occurred_at,
         operator_id=spec.operator_id,
         operator_name=spec.operator_name,
+        operator_employee_id=spec.operator_employee_id,
+        recorder_name=spec.recorder_name,
         inbound_order_id=spec.inbound_order_id,
         sample_record_id=spec.sample_record_id,
         issue_order_id=spec.issue_order_id,
@@ -1055,9 +1139,10 @@ def apply_replay(
         issue.status = issue_result.status
         issue.closed_at = issue_result.closed_at
         issue.pending_reentry = issue_result.pending_reentry
+    result_material_ids = [item.id for item in result.materials] or [result.material.id]
     returns = list(
         db.scalars(
-            select(ReturnOrder).where(ReturnOrder.material_id == result.material.id)
+            select(ReturnOrder).where(ReturnOrder.material_id.in_(result_material_ids))
         ).all()
     )
     for returned in returns:
@@ -1070,7 +1155,7 @@ def apply_replay(
         db.scalars(
             select(SampleRecord)
             .join(InventoryLot, SampleRecord.lot_id == InventoryLot.id)
-            .where(InventoryLot.material_id == result.material.id)
+            .where(InventoryLot.material_id.in_(result_material_ids))
         ).all()
     )
     for sample in samples:
@@ -1097,7 +1182,9 @@ def replay_material(
         pending_expiry=pending_expiry,
         suspend_invalid=suspend_invalid,
     )
-    _, transactions = _load_events(db, material_id, None)
+    _, transactions = _load_events(
+        db, [item.id for item in result.materials], None
+    )
     run = ReplayRun(material_id=material_id, request_id=request_id)
     db.add(run)
     db.flush()
@@ -1124,7 +1211,7 @@ def historical_issue_plan(
 ) -> IssuePlan:
     result = simulate_material(db, material_id, as_of=issued_at)
     items, actual, available = _select_from_states(
-        result.material,
+        result.materials,
         result.packages,
         result.lots,
         requested_weight,
@@ -1156,7 +1243,7 @@ def historical_issue_plan(
         actual_weight=actual,
         expected_return_weight=expected,
         shortage_weight=shortage,
-        can_issue=result.material.is_active and actual >= requested,
+        can_issue=any(item.is_active for item in result.materials) and actual >= requested,
         items=views,
         sample_adjustments=tuple(result.sample_adjustments),
     )

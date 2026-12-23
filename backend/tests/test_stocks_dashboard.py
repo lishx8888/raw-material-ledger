@@ -9,18 +9,102 @@ from tests.stock_helpers import initial_stock_payload
 from tests.test_inbounds import make_inbound_payload
 
 
+def test_issuable_packages_follow_issue_fifo_order(
+    client, admin_headers, material_factory
+):
+    from tests.issue_helpers import create_sampled_lot, issue_payload
+
+    material = material_factory(code="QUEUE-1", name="队列原料")
+    create_sampled_lot(
+        client,
+        admin_headers,
+        material["id"],
+        "queue-a",
+        "LOT-QUEUE-A",
+        package_weight="165.000",
+        package_count=2,
+        expiry_days=30,
+    )
+    issue = client.post(
+        "/api/issues",
+        json=issue_payload(material["id"], "queue-issue", "200.000"),
+        headers=admin_headers,
+    )
+    assert issue.status_code == 201, issue.text
+    issue_body = issue.json()
+    returned = client.post(
+        f"/api/issues/{issue_body['id']}/return",
+        json={"request_id": "queue-return"},
+        headers=admin_headers,
+    )
+    assert returned.status_code == 200, returned.text
+    returned_package_id = returned.json()["return_order"]["returned_package"]["id"]
+    assert returned.json()["return_order"]["return_weight"] == "129.940"
+
+    same_name = material_factory(code="QUEUE-2", name="队列原料")
+    create_sampled_lot(
+        client,
+        admin_headers,
+        same_name["id"],
+        "queue-b",
+        "LOT-QUEUE-B",
+        package_weight="50.000",
+        package_count=1,
+        expiry_days=30,
+    )
+    other = material_factory(code="QUEUE-OTHER", name="其他队列原料")
+    from tests.test_inbounds import make_inbound_payload
+
+    pending = client.post(
+        "/api/inbounds",
+        json=make_inbound_payload(
+            other["id"],
+            "queue-other-in",
+            "LOT-QUEUE-OTHER",
+            package_weight="100.000",
+            package_count=1,
+        ),
+        headers=admin_headers,
+    )
+    assert pending.status_code == 201, pending.text
+
+    response = client.get("/api/stocks/issuable-packages", headers=admin_headers)
+    assert response.status_code == 200, response.text
+    rows = response.json()
+    queue_rows = [row for row in rows if row["material_name"] == "队列原料"]
+    assert [row["lot_number"] for row in queue_rows] == [
+        "LOT-QUEUE-A",
+        "LOT-QUEUE-B",
+    ]
+    first = queue_rows[0]
+    assert first["package_id"] == returned_package_id
+    assert first["is_last_returned"] is True
+    assert first["current_weight"] == "129.940"
+    assert first["last_return_weight"] == "129.940"
+    assert first["last_return_lot_number"] == "LOT-QUEUE-A"
+    assert first["last_return_expiry_date"] is not None
+    assert first["package_weight"] == "165.000"
+    assert first["material_code"] == "QUEUE-1"
+    assert first["unit"] == "kg"
+    assert first["lot_status"] == "ACTIVE"
+    assert first["supplier"] is not None
+    assert first["received_at"] is not None
+    assert first["expiry_date"] is not None
+    second = queue_rows[1]
+    assert second["lot_number"] == "LOT-QUEUE-B"
+    assert second["material_code"] == "QUEUE-2"
+    assert second["current_weight"] == "49.940"
+    assert second["is_last_returned"] is False
+    assert second["last_return_weight"] == "129.940"
+    assert second["last_return_lot_number"] == "LOT-QUEUE-A"
+    assert all(row["material_name"] != "其他队列原料" for row in rows)
+
+
+
 def test_stock_categories_lot_package_views_and_dashboard(
     client, admin_headers, material_factory, db_session
 ):
     material = material_factory(code="STOCK-CATEGORIES")
-    available = create_sampled_lot(
-        client,
-        admin_headers,
-        material["id"],
-        "stock-available",
-        "LOT-STOCK-AVAILABLE",
-        expiry_days=30,
-    )
     pending_response = client.post(
         "/api/inbounds",
         json=make_inbound_payload(
@@ -43,6 +127,14 @@ def test_stock_categories_lot_package_views_and_dashboard(
         "LOT-STOCK-ISSUED",
         package_weight="8.000",
         expiry_days=10,
+    )
+    available = create_sampled_lot(
+        client,
+        admin_headers,
+        material["id"],
+        "stock-available",
+        "LOT-STOCK-AVAILABLE",
+        expiry_days=30,
     )
     issue = client.post(
         "/api/issues",
@@ -85,6 +177,8 @@ def test_stock_categories_lot_package_views_and_dashboard(
     ).json()
     assert len(lots) == 1
     assert lots[0]["expired_weight"] == "10.000"
+    assert lots[0]["packaging_mode"] == "BULK"
+    assert lots[0]["received_at"] is not None
     packages = client.get(
         "/api/stocks/packages",
         params={"material_id": material["id"], "status": "PENDING_SAMPLE"},

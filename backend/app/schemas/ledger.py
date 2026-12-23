@@ -17,6 +17,13 @@ class LedgerPackageDetailResponse(BaseModel):
     weight: Decimal
 
 
+class LedgerLotLineResponse(BaseModel):
+    lot_id: int
+    lot_number: str
+    weight: Decimal
+    balance_weight: Decimal | None = None
+
+
 class LedgerEntryResponse(BaseModel):
     id: int
     transaction_no: str
@@ -35,6 +42,17 @@ class LedgerEntryResponse(BaseModel):
     occurred_at: datetime
     operator_id: int
     operator_name: str
+    operator_employee_id: int | None = None
+    recorder_name: str | None = None
     related_order_no: str | None
     remark: str | None
     packages: list[LedgerPackageDetailResponse]
+    balance_weight: Decimal | None = None
+    lot_lines: list[LedgerLotLineResponse] = []
+
+
+class LatestLedgerMaterialResponse(BaseModel):
+    material_id: int
+    material_name: str
+    material_code: str
+    occurred_at: datetime

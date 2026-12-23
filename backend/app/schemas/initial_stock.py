@@ -3,6 +3,9 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.models.enums import MaterialType
+from app.schemas.operator_fields import OperatorPayloadFields
+
 
 class InitialStockPackage(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -11,7 +14,7 @@ class InitialStockPackage(BaseModel):
     opened: bool = False
 
 
-class InitialStockCreate(BaseModel):
+class InitialStockCreate(OperatorPayloadFields, BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request_id: str = Field(min_length=1, max_length=100)
@@ -19,11 +22,11 @@ class InitialStockCreate(BaseModel):
     lot_number: str = Field(min_length=1, max_length=100)
     package_weight: Decimal = Field(gt=0, max_digits=14, decimal_places=3)
     supplier: str = Field(min_length=1, max_length=128)
-    supplier_batch_number: str | None = Field(default=None, max_length=100)
     production_date: date | None = None
     expiry_date: date
     received_at: datetime | None = None
     remark: str | None = Field(default=None, max_length=500)
+    packaging_mode: MaterialType | None = None
     packages: list[InitialStockPackage] = Field(min_length=1, max_length=10000)
 
     @field_validator("request_id", "lot_number", "supplier")
@@ -34,7 +37,7 @@ class InitialStockCreate(BaseModel):
             raise ValueError("必填文本不能为空")
         return value
 
-    @field_validator("supplier_batch_number", "remark")
+    @field_validator("remark")
     @classmethod
     def normalize_optional_text(cls, value: str | None) -> str | None:
         if value is None:

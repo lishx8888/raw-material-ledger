@@ -1,18 +1,19 @@
 import hashlib
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.config import get_settings
 from app.models.enums import (
     InboundStatus,
     LotStatus,
+    MaterialCategory,
     MaterialType,
     PackageStatus,
     TransactionType,
@@ -30,8 +31,12 @@ from app.schemas.inventory import (
     InboundDetailResponse,
     LotDetailResponse,
     SampleCreate,
+    SampleRecordListItem,
 )
+from app.schemas.material import MaterialResponse
+from app.services.operators import resolve_operator
 from app.services.serializers import serialize_inbound, serialize_lot
+from app.services.units import ensure_integer_quantity, is_packaging
 
 
 DEFAULT_SAMPLE_WEIGHT = Decimal("0.060")
@@ -88,6 +93,69 @@ def get_lot(db: Session, lot_id: int, detail: bool = True) -> LotDetailResponse:
     return serialize_lot(lot, detail=detail)
 
 
+def list_pending_samples(db: Session) -> list[LotDetailResponse]:
+    """列出入库单已删除但取样记录仍保留为待补录的批次。"""
+    lots = list(
+        db.scalars(
+            select(InventoryLot)
+            .join(SampleRecord, SampleRecord.lot_id == InventoryLot.id)
+            .where(
+                InventoryLot.inbound_order_id.is_(None),
+                SampleRecord.pending_reentry.is_(True),
+            )
+            .options(*lot_load_options())
+            .order_by(InventoryLot.id.desc())
+        ).all()
+    )
+    return [serialize_lot(lot, detail=True) for lot in lots]
+
+
+def list_sampled_records(db: Session, limit: int = 200) -> list[SampleRecordListItem]:
+    """按取样时间倒序列出已生效的取样记录。"""
+    samples = list(
+        db.scalars(
+            select(SampleRecord)
+            .options(
+                joinedload(SampleRecord.package),
+                joinedload(SampleRecord.lot).joinedload(InventoryLot.material),
+                joinedload(SampleRecord.lot).joinedload(InventoryLot.inbound_order),
+            )
+            .where(SampleRecord.pending_reentry.is_(False))
+            .order_by(SampleRecord.sampled_at.desc(), SampleRecord.id.desc())
+            .limit(limit)
+        ).all()
+    )
+    result: list[SampleRecordListItem] = []
+    for sample in samples:
+        lot = sample.lot
+        if lot is None or lot.material is None:
+            continue
+        order = lot.inbound_order
+        package = sample.package
+        result.append(
+            SampleRecordListItem(
+                id=sample.id,
+                request_id=sample.request_id,
+                inbound_order_id=order.id if order is not None else None,
+                inbound_order_no=order.order_no if order is not None else None,
+                material=MaterialResponse.model_validate(lot.material),
+                lot_id=lot.id,
+                lot_number=lot.lot_number,
+                package_id=sample.package_id,
+                package_no=package.package_no if package is not None else None,
+                sample_weight=sample.sample_weight,
+                sampled_at=sample.sampled_at,
+                operator_id=sample.operator_id,
+                operator_name=sample.operator_name,
+                operator_employee_id=sample.operator_employee_id,
+                recorder_name=sample.recorder_name,
+                remark=sample.remark,
+                pending_reentry=sample.pending_reentry,
+            )
+        )
+    return result
+
+
 def _json_value(value):
     if isinstance(value, Decimal):
         return format(value, "f")
@@ -117,18 +185,51 @@ def _sample_fingerprint(inbound_id: int, payload: SampleCreate) -> str:
     return request_fingerprint(data)
 
 
-def _normalize_received_at(value: datetime | None) -> datetime:
+def _normalize_business_time(value: datetime | None) -> datetime:
+    """把业务时间归一化到系统时区，不做“不得晚于当前时间”的限制。"""
     settings = get_settings()
     if value is None:
         return business_now()
     if value.tzinfo is None:
-        normalized = value.replace(tzinfo=settings.timezone)
-    else:
-        normalized = value.astimezone(settings.timezone)
+        return value.replace(tzinfo=settings.timezone)
+    return value.astimezone(settings.timezone)
+
+
+def _normalize_received_at(value: datetime | None) -> datetime:
+    normalized = _normalize_business_time(value)
     if normalized > business_now():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="业务时间不能晚于当前时间",
+        )
+    return normalized
+
+
+def _normalize_returned_at(
+    value: datetime | None, issued_at: datetime | None
+) -> datetime:
+    """退料时间不得早于原领用时间，最晚可登记到原领用时间的次日。
+
+    退料默认取领用时间次日，领用当天补录时该默认值落在未来，因此退料时间
+    允许登记到领用时间次日；其余业务时间仍不允许未来时间。
+    """
+    normalized = _normalize_business_time(value)
+    if issued_at is None:
+        if normalized > business_now():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="业务时间不能晚于当前时间",
+            )
+        return normalized
+    if normalized < issued_at:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="退料时间不能早于领用时间",
+        )
+    if normalized > max(business_now(), issued_at + timedelta(days=1)):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="退料时间不能晚于原领用时间的次日",
         )
     return normalized
 
@@ -154,17 +255,6 @@ def _handle_inbound_integrity_error(
             status_code=status.HTTP_409_CONFLICT,
             detail="request_id 已用于其他入库请求",
         )
-    duplicate_lot = db.scalar(
-        select(InventoryLot.id).where(
-            InventoryLot.material_id == payload.material_id,
-            InventoryLot.lot_number == payload.lot_number,
-        )
-    )
-    if duplicate_lot is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="该原料批号已存在",
-        )
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail="request_id 已用于其他库存流水或单据数据冲突",
@@ -172,7 +262,7 @@ def _handle_inbound_integrity_error(
 
 
 def create_inbound(
-    db: Session, payload: InboundCreate, operator: User
+    db: Session, payload: InboundCreate, operator: User, *, commit: bool = True
 ) -> InboundDetailResponse:
     fingerprint = _inbound_fingerprint(payload)
     try:
@@ -192,55 +282,57 @@ def create_inbound(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="停用原料不能入库"
             )
+        # 同一原料/包材批号可能多次购买入库，每次入库通常形成独立批次；
+        # 仅当存在原入库单已删除的孤立批次时，沿用该批次恢复下游待补录记录。
         existing_lot = db.scalar(
             select(InventoryLot)
             .where(
                 InventoryLot.material_id == material.id,
                 InventoryLot.lot_number == payload.lot_number,
+                InventoryLot.inbound_order_id.is_(None),
             )
+            .order_by(InventoryLot.id.desc())
+            .limit(1)
             .options(
                 selectinload(InventoryLot.packages),
                 selectinload(InventoryLot.sample_record),
             )
         )
-        if existing_lot is not None and existing_lot.inbound_order_id is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT, detail="该原料批号已存在"
-            )
 
-        if material.material_type == MaterialType.FULL_PACKAGE:
-            if (
-                payload.package_weight is None
-                or payload.package_count is None
-                or payload.actual_weight is not None
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="整包装入库必须提供package_weight和package_count，不能提供actual_weight",
-                )
+        restoring = existing_lot is not None
+        # 包装类型不再由用户选择：统一按包装规格 × 包装数量登记，
+        # 数量为 1 视为单独包装，大于 1 视为整包装。
+        if payload.package_weight is not None and payload.package_count is not None:
             package_weight = payload.package_weight
             package_count = payload.package_count
-            total_weight = package_weight * package_count
-        else:
-            if (
-                payload.actual_weight is None
-                or payload.package_weight is not None
-                or payload.package_count is not None
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="散包装入库只能提供actual_weight",
-                )
+        elif payload.actual_weight is not None:
             package_weight = payload.actual_weight
             package_count = 1
-            total_weight = payload.actual_weight
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="请填写包装规格（kg/包）和包装数量（包）",
+            )
+        ensure_integer_quantity(material, package_weight, "包装规格")
+        packaging_mode = (
+            MaterialType.BULK
+            if package_count == 1
+            else MaterialType.FULL_PACKAGE
+        )
+        total_weight = package_weight * package_count
 
         if total_weight > MAX_QUANTITY:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="入库总重量超出允许范围"
             )
         received_at = _normalize_received_at(payload.received_at)
-        restoring = existing_lot is not None
+        operator_snapshot = resolve_operator(
+            db,
+            operator,
+            payload.operator_employee_id,
+            payload.operator_name,
+            received_at.date(),
+        )
         order_no = (
             existing_lot.pending_order_no
             if restoring and existing_lot.pending_order_no
@@ -252,8 +344,10 @@ def create_inbound(
             request_fingerprint=fingerprint,
             status=InboundStatus.PENDING_SAMPLE,
             received_at=received_at,
-            operator_id=operator.id,
-            operator_name=operator.full_name,
+            operator_id=operator_snapshot.operator_id,
+            operator_name=operator_snapshot.operator_name,
+            operator_employee_id=operator_snapshot.operator_employee_id,
+            recorder_name=operator_snapshot.recorder_name,
             remark=payload.remark,
         )
         if restoring:
@@ -261,9 +355,9 @@ def create_inbound(
             lot.inbound_order = order
             lot.pending_order_no = None
             lot.package_weight = package_weight
+            lot.packaging_mode = packaging_mode
             lot.status = LotStatus.PENDING_SAMPLE
             lot.supplier = payload.supplier
-            lot.supplier_batch_number = payload.supplier_batch_number
             lot.production_date = payload.production_date
             lot.expiry_date = payload.expiry_date
             lot.remark = payload.remark
@@ -294,9 +388,9 @@ def create_inbound(
                 inbound_order=order,
                 lot_number=payload.lot_number,
                 package_weight=package_weight,
+                packaging_mode=packaging_mode,
                 status=LotStatus.PENDING_SAMPLE,
                 supplier=payload.supplier,
-                supplier_batch_number=payload.supplier_batch_number,
                 production_date=payload.production_date,
                 expiry_date=payload.expiry_date,
                 remark=payload.remark,
@@ -325,13 +419,16 @@ def create_inbound(
             lot_id=lot.id,
             quantity=total_weight,
             occurred_at=received_at,
-            operator_id=operator.id,
-            operator_name=operator.full_name,
+            operator_id=operator_snapshot.operator_id,
+            operator_name=operator_snapshot.operator_name,
+            operator_employee_id=operator_snapshot.operator_employee_id,
+            recorder_name=operator_snapshot.recorder_name,
             inbound_order_id=order.id,
             remark=payload.remark,
             event_data=json.dumps(
                 {
                     "initial": order.order_no.startswith("INI"),
+                    "packaging_mode": packaging_mode.value,
                     "packages": [
                         {
                             "package_id": package.id,
@@ -360,7 +457,10 @@ def create_inbound(
         from app.services.replay import replay_material
 
         replay_material(db, material.id, payload.request_id)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except IntegrityError:
         db.rollback()
         return _handle_inbound_integrity_error(db, payload, fingerprint)
@@ -448,7 +548,7 @@ def sample_inbound(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="入库单不存在")
         from app.services.replay import lock_material
 
-        lock_material(db, lot.material_id)
+        material = lock_material(db, lot.material_id)
         packages = list(
             db.scalars(
                 select(InventoryPackage)
@@ -499,19 +599,37 @@ def sample_inbound(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail="批次已过期，不能取样"
             )
-        sample_weight = _configured_sample_weight(db)
-        if package.current_weight <= sample_weight:
+        is_packaging = material.material_category == MaterialCategory.PACKAGING
+        if payload.sample_weight is not None:
+            sample_weight = payload.sample_weight.quantize(QUANTUM)
+        elif is_packaging:
+            sample_weight = Decimal("1.000")
+        else:
+            sample_weight = _configured_sample_weight(db)
+        if is_packaging:
+            ensure_integer_quantity(material, sample_weight, "取样数量")
+        if not is_packaging and package.current_weight <= sample_weight:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="指定包装余量不足，无法取样",
             )
 
-        package.current_weight = (package.current_weight - sample_weight).quantize(QUANTUM)
-        package.opened = True
+        if not is_packaging:
+            package.current_weight = (
+                package.current_weight - sample_weight
+            ).quantize(QUANTUM)
+            package.opened = True
         for item in packages:
             item.status = PackageStatus.AVAILABLE
         lot.status = LotStatus.ACTIVE
         order.status = InboundStatus.COMPLETED
+        operator_snapshot = resolve_operator(
+            db,
+            operator,
+            payload.operator_employee_id,
+            payload.operator_name,
+            sampled_at.date(),
+        )
         sample = SampleRecord(
             request_id=payload.request_id,
             request_fingerprint=fingerprint,
@@ -519,41 +637,46 @@ def sample_inbound(
             package=package,
             sample_weight=sample_weight,
             sampled_at=sampled_at,
-            operator_id=operator.id,
-            operator_name=operator.full_name,
+            operator_id=operator_snapshot.operator_id,
+            operator_name=operator_snapshot.operator_name,
+            operator_employee_id=operator_snapshot.operator_employee_id,
+            recorder_name=operator_snapshot.recorder_name,
             remark=payload.remark,
         )
         db.add(sample)
         db.flush()
-        transaction = InventoryTransaction(
-            transaction_no=document_number("TXN"),
-            request_id=payload.request_id,
-            request_fingerprint=fingerprint,
-            material_id=lot.material_id,
-            transaction_type=TransactionType.SAMPLE,
-            action_code=TransactionType.SAMPLE.value,
-            lot_id=lot.id,
-            quantity=sample_weight,
-            occurred_at=sampled_at,
-            operator_id=operator.id,
-            operator_name=operator.full_name,
-            sample_record_id=sample.id,
-            remark=payload.remark,
-        )
-        db.add(transaction)
-        db.flush()
-        transaction.root_transaction_id = transaction.id
-        transaction.package_details = [
-            InventoryTransactionPackage(
-                package_id=package.id,
+        if not is_packaging:
+            transaction = InventoryTransaction(
+                transaction_no=document_number("TXN"),
+                request_id=payload.request_id,
+                request_fingerprint=fingerprint,
+                material_id=lot.material_id,
+                transaction_type=TransactionType.SAMPLE,
+                action_code=TransactionType.SAMPLE.value,
                 lot_id=lot.id,
-                sequence_no=1,
-                weight=sample_weight,
+                quantity=sample_weight,
+                occurred_at=sampled_at,
+                operator_id=operator_snapshot.operator_id,
+                operator_name=operator_snapshot.operator_name,
+                operator_employee_id=operator_snapshot.operator_employee_id,
+                recorder_name=operator_snapshot.recorder_name,
+                sample_record_id=sample.id,
+                remark=payload.remark,
             )
-        ]
+            db.add(transaction)
+            db.flush()
+            transaction.root_transaction_id = transaction.id
+            transaction.package_details = [
+                InventoryTransactionPackage(
+                    package_id=package.id,
+                    lot_id=lot.id,
+                    sequence_no=1,
+                    weight=sample_weight,
+                )
+            ]
         from app.services.replay import replay_material
 
-        replay_material(db, lot.material_id, payload.request_id)
+        replay_material(db, material.id, payload.request_id)
         db.commit()
     except IntegrityError:
         db.rollback()

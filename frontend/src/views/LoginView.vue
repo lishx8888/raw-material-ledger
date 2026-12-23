@@ -59,8 +59,8 @@ async function submit() {
             <dd>原料 / 批次 / 包装</dd>
           </div>
           <div>
-            <dt>重量精度</dt>
-            <dd class="numeric">kg · 0.001</dd>
+            <dt>数量精度</dt>
+            <dd class="numeric">原料 kg · 0.001 / 包材 pc · 整数</dd>
           </div>
           <div>
             <dt>过账保护</dt>

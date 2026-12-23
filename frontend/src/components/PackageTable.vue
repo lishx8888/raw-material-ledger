@@ -6,6 +6,7 @@ import { packageStatusLabel, packageTagType } from '../utils/labels'
 withDefaults(
   defineProps<{
     packages: PackageInfo[]
+    unit?: string
     selectable?: boolean
     selectedPackageId?: number | null
     sampleWeight?: string | null
@@ -13,6 +14,7 @@ withDefaults(
     maxHeight?: number
   }>(),
   {
+    unit: 'kg',
     selectable: false,
     selectedPackageId: null,
     sampleWeight: null,
@@ -42,16 +44,16 @@ const emit = defineEmits<{ 'update:selectedPackageId': [value: number] }>()
     <el-table-column prop="package_no" label="包装编号" width="92">
       <template #default="{ row }"><span class="numeric">第 {{ row.package_no }} 包</span></template>
     </el-table-column>
-    <el-table-column label="初始重量（kg）" width="136" align="right">
-      <template #default="{ row }"><span class="numeric">{{ formatWeight(row.initial_weight) }}</span></template>
+    <el-table-column :label="`初始重量（${unit}）`" width="136" align="right">
+      <template #default="{ row }"><span class="numeric">{{ formatWeight(row.initial_weight, unit) }}</span></template>
     </el-table-column>
-    <el-table-column label="当前余量（kg）" width="136" align="right">
-      <template #default="{ row }"><span class="weight-value">{{ formatWeight(row.current_weight) }}</span></template>
+    <el-table-column :label="`当前余量（${unit}）`" width="136" align="right">
+      <template #default="{ row }"><span class="weight-value">{{ formatWeight(row.current_weight, unit) }}</span></template>
     </el-table-column>
-    <el-table-column v-if="selectable" label="预计取样后（kg）" width="152" align="right">
+    <el-table-column v-if="selectable" :label="`预计取样后（${unit}）`" width="152" align="right">
       <template #default="{ row }">
         <span v-if="selectedPackageId === row.id" class="weight-value expected-weight">
-          {{ formatWeight(subtractWeight(row.current_weight, sampleWeight)) }}
+          {{ formatWeight(subtractWeight(row.current_weight, sampleWeight), unit) }}
         </span>
         <span v-else class="muted-text">—</span>
       </template>

@@ -6,14 +6,16 @@ import {
   Box,
   Document,
   HomeFilled,
+  OfficeBuilding,
   RefreshLeft,
   Search,
   Setting,
   ShoppingCart,
   Upload,
+  User,
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '../stores/auth'
-import type { Role } from '../types/api'
+import type { Permission } from '../types/api'
 
 const emit = defineEmits<{ navigate: [] }>()
 const route = useRoute()
@@ -24,31 +26,44 @@ interface NavigationItem {
   path: string
   label: string
   icon: typeof HomeFilled
-  roles?: Role[]
+  permission?: Permission
+  anyPermissions?: Permission[]
 }
 
 const primaryItems: NavigationItem[] = [
-  { path: '/dashboard', label: '工作台', icon: HomeFilled },
-  { path: '/materials', label: '原料资料', icon: Box },
-  { path: '/inbounds', label: '入库管理', icon: Upload },
-  { path: '/sampling', label: '取样管理', icon: Search },
+  { path: '/dashboard', label: '工作台', icon: HomeFilled, permission: 'view' },
+  { path: '/materials', label: '原料资料', icon: Box, permission: 'view' },
+  { path: '/suppliers', label: '供应商管理', icon: OfficeBuilding, permission: 'view' },
+  { path: '/employees', label: '员工管理', icon: User, permission: 'view' },
+  { path: '/inbounds', label: '入库管理', icon: Upload, permission: 'view' },
+  { path: '/sampling', label: '取样管理', icon: Search, permission: 'view' },
 ]
 
 const operationItems: NavigationItem[] = [
-  { path: '/issues', label: '领用管理', icon: ShoppingCart },
-  { path: '/returns', label: '退料管理', icon: RefreshLeft },
-  { path: '/inventory', label: '库存台账', icon: Document },
-  { path: '/expiry', label: '有效期管理', icon: AlarmClock },
+  { path: '/issues', label: '领用管理', icon: ShoppingCart, permission: 'view' },
+  { path: '/returns', label: '退料管理', icon: RefreshLeft, permission: 'view' },
+  { path: '/inventory', label: '库存台账', icon: Document, permission: 'view' },
+  { path: '/expiry', label: '有效期管理', icon: AlarmClock, permission: 'view' },
 ]
 
 const adminItems: NavigationItem[] = [
-  { path: '/settings', label: '系统设置', icon: Setting, roles: ['ADMIN'] },
+  {
+    path: '/settings',
+    label: '系统设置',
+    icon: Setting,
+    anyPermissions: ['user.manage', 'config.manage', 'initial_stock.create'],
+  },
 ]
 
 function visible(items: NavigationItem[]) {
-  return items.filter((item) => !item.roles || auth.hasRole(item.roles))
+  return items.filter((item) => {
+    if (item.permission && !auth.hasPermission(item.permission)) return false
+    if (item.anyPermissions && !auth.hasAnyPermission(item.anyPermissions)) return false
+    return true
+  })
 }
 
+const visiblePrimary = computed(() => visible(primaryItems))
 const visibleOperations = computed(() => visible(operationItems))
 const visibleAdmin = computed(() => visible(adminItems))
 
@@ -70,7 +85,7 @@ async function navigate(path: string) {
 
     <nav aria-label="主导航" class="navigation-groups">
       <el-menu :default-active="route.path" @select="navigate">
-        <el-menu-item v-for="item in primaryItems" :key="item.path" :index="item.path">
+        <el-menu-item v-for="item in visiblePrimary" :key="item.path" :index="item.path">
           <el-icon><component :is="item.icon" /></el-icon>
           <span>{{ item.label }}</span>
         </el-menu-item>

@@ -15,9 +15,20 @@ class ConfigDefinition:
     description: str
 
 
+ACTION_NAME_KEYS = {
+    "inbound_action_name",
+    "sample_action_name",
+    "issue_action_name",
+    "return_action_name",
+    "expired_action_name",
+}
 CONFIG_DEFINITIONS = {
-    "issue_action_name": ConfigDefinition("乳化领用", "领用动作显示名称"),
-    "sample_weight_kg": ConfigDefinition("0.060", "默认取样重量（kg）"),
+    "inbound_action_name": ConfigDefinition("入库", "入库动作显示名称"),
+    "sample_action_name": ConfigDefinition("取样", "取样动作显示名称"),
+    "issue_action_name": ConfigDefinition("领料", "领料动作显示名称"),
+    "return_action_name": ConfigDefinition("退料", "退料动作显示名称"),
+    "expired_action_name": ConfigDefinition("过期", "过期动作显示名称"),
+    "sample_weight_kg": ConfigDefinition("0.060", "默认取样数量（重量，kg）"),
     "expiry_warning_days": ConfigDefinition("30", "临期预警天数"),
 }
 
@@ -26,7 +37,7 @@ def _validate_config_value(key: str, value: str) -> str:
     value = value.strip()
     if not value:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="配置值不能为空")
-    if key == "issue_action_name":
+    if key in ACTION_NAME_KEYS:
         if len(value) > 100:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="动作显示名不能超过100字"

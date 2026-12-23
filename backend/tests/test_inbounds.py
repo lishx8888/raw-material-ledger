@@ -22,7 +22,6 @@ def make_inbound_payload(
         "material_id": material_id,
         "lot_number": lot_number,
         "supplier": "批次供应商",
-        "supplier_batch_number": f"SUP-{lot_number}",
         "production_date": str(date.today() - timedelta(days=1)),
         "expiry_date": str(date.today() + timedelta(days=30)),
         "received_at": "2026-12-18T09:30:00+08:00",
@@ -112,16 +111,134 @@ def test_inbound_request_id_retry_conflict_and_rollback(
     assert conflict.status_code == 409
     assert "request_id" in conflict.json()["detail"]
 
-    duplicate_lot = dict(payload, request_id="in-other-request")
-    duplicate = client.post("/api/inbounds", json=duplicate_lot, headers=admin_headers)
-    assert duplicate.status_code == 409
-    assert "批号" in duplicate.json()["detail"]
-
     assert db_session.scalar(select(func.count(InboundOrder.id))) == 1
     assert db_session.scalar(select(func.count(InventoryLot.id))) == 1
     assert db_session.scalar(select(func.count(InventoryPackage.id))) == 2
     assert db_session.scalar(select(func.count(InventoryTransaction.id))) == 1
     assert db_session.scalar(select(func.count(InventoryTransactionPackage.id))) == 2
+
+
+def test_same_material_lot_number_can_be_inbounded_multiple_times(
+    client, admin_headers, material_factory, db_session
+):
+    material = material_factory(code="REPEAT-LOT")
+    first_payload = make_inbound_payload(
+        material["id"],
+        "in-repeat-1",
+        "LOT-REPEAT",
+        received_at="2026-12-18T09:30:00+08:00",
+        package_weight="100.000",
+        package_count=2,
+        supplier="供应商甲",
+    )
+    second_payload = make_inbound_payload(
+        material["id"],
+        "in-repeat-2",
+        "LOT-REPEAT",
+        received_at="2026-12-18T10:30:00+08:00",
+        package_weight="50.000",
+        package_count=1,
+        supplier="供应商乙",
+    )
+    first = client.post("/api/inbounds", json=first_payload, headers=admin_headers)
+    second = client.post("/api/inbounds", json=second_payload, headers=admin_headers)
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    first_body = first.json()
+    second_body = second.json()
+    assert first_body["lot_number"] == second_body["lot_number"] == "LOT-REPEAT"
+    assert first_body["lot_id"] != second_body["lot_id"]
+    assert first_body["id"] != second_body["id"]
+    assert first_body["order_no"] != second_body["order_no"]
+    assert first_body["package_weight"] == "100.000"
+    assert first_body["package_count"] == 2
+    assert second_body["package_weight"] == "50.000"
+    assert second_body["package_count"] == 1
+    assert second_body["supplier"] == "供应商乙"
+    assert first_body["packages"][0]["id"] != second_body["packages"][0]["id"]
+
+    inbounds = client.get(
+        "/api/inbounds",
+        params={"material_id": material["id"], "lot_number": "LOT-REPEAT"},
+        headers=admin_headers,
+    ).json()
+    assert len(inbounds) == 2
+    assert {row["lot_id"] for row in inbounds} == {
+        first_body["lot_id"],
+        second_body["lot_id"],
+    }
+    lots = client.get(
+        "/api/lots",
+        params={"material_id": material["id"], "lot_number": "LOT-REPEAT"},
+        headers=admin_headers,
+    ).json()
+    assert len(lots) == 2
+    assert all(row["lot_number"] == "LOT-REPEAT" for row in lots)
+    assert db_session.scalar(
+        select(func.count(InventoryLot.id)).where(
+            InventoryLot.material_id == material["id"],
+            InventoryLot.lot_number == "LOT-REPEAT",
+        )
+    ) == 2
+
+
+def test_duplicate_lot_purchase_restores_only_orphan_lot(
+    client, admin_headers, material_factory, db_session
+):
+    material = material_factory(code="REPEAT-RESTORE")
+    first_payload = make_inbound_payload(
+        material["id"], "in-repeat-keep", "LOT-REPEAT-RESTORE"
+    )
+    second_payload = make_inbound_payload(
+        material["id"],
+        "in-repeat-delete",
+        "LOT-REPEAT-RESTORE",
+        received_at="2026-12-18T10:30:00+08:00",
+        package_count=1,
+    )
+    first = client.post("/api/inbounds", json=first_payload, headers=admin_headers)
+    second = client.post("/api/inbounds", json=second_payload, headers=admin_headers)
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    second_body = second.json()
+    sampled = client.post(
+        f"/api/inbounds/{second_body['id']}/sample",
+        json={
+            "request_id": "in-repeat-delete-sample",
+            "package_id": second_body["packages"][0]["id"],
+        },
+        headers=admin_headers,
+    )
+    assert sampled.status_code == 200, sampled.text
+    deleted_lot_id = second_body["lot_id"]
+    deleted_order_no = second_body["order_no"]
+    deleted = client.delete(
+        f"/api/inbounds/{second_body['id']}", headers=admin_headers
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["pending_sample_count"] == 1
+
+    restored = client.post(
+        "/api/inbounds",
+        json=make_inbound_payload(
+            material["id"],
+            "in-repeat-restore",
+            "LOT-REPEAT-RESTORE",
+            received_at="2026-12-18T11:30:00+08:00",
+            package_count=1,
+        ),
+        headers=admin_headers,
+    )
+    assert restored.status_code == 201, restored.text
+    body = restored.json()
+    assert body["lot_id"] == deleted_lot_id
+    assert body["order_no"] == deleted_order_no
+    assert db_session.scalar(
+        select(func.count(InventoryLot.id)).where(
+            InventoryLot.material_id == material["id"],
+            InventoryLot.lot_number == "LOT-REPEAT-RESTORE",
+        )
+    ) == 2
 
 
 def test_inbound_and_sampling_role_permissions(

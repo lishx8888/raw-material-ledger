@@ -28,6 +28,7 @@ from app.services.inbounds import (
     request_fingerprint,
 )
 from app.services.issue_selection import ZERO, quantize
+from app.services.operators import resolve_operator
 from app.services.stocks import list_stock_summary, package_stock_weights, serialize_stock_lot
 
 
@@ -43,7 +44,9 @@ def list_expiry(db: Session) -> list[ExpiryLotResponse]:
             InventoryLot.packages.any(InventoryPackage.current_weight > ZERO),
         )
         .options(
-            selectinload(InventoryLot.material), selectinload(InventoryLot.packages)
+            selectinload(InventoryLot.material),
+            selectinload(InventoryLot.packages),
+            selectinload(InventoryLot.inbound_order),
         )
         .order_by(InventoryLot.expiry_date, InventoryLot.id)
     ).all()
@@ -116,6 +119,13 @@ def expire_lot(
 
         lock_material(db, lot.material_id)
         expired_at = _normalize_received_at(payload.expired_at)
+        operator_snapshot = resolve_operator(
+            db,
+            operator,
+            payload.operator_employee_id,
+            payload.operator_name,
+            expired_at.date(),
+        )
         if lot.expiry_date is None or expired_at.date() <= lot.expiry_date:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail="批次尚未过期，不能执行过期处理"
@@ -130,6 +140,8 @@ def expire_lot(
                 fingerprint=fingerprint,
                 expired_at=expired_at,
                 operator=operator,
+                operator_name=operator_snapshot.operator_name,
+                operator_employee_id=operator_snapshot.operator_employee_id,
                 remark=payload.remark,
             ),
         )

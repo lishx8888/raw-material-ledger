@@ -156,7 +156,7 @@ def test_recalculated_zero_return_withdraws_current_transactions_but_keeps_audit
     )
     assert returned.status_code == 200
     exact = create_initial(
-        client, admin_headers, material["id"], "zero-in-exact", "ZERO-EXACT", ["8.000"], ago(hours=9),
+        client, admin_headers, material["id"], "zero-in-exact", "ZERO-EXACT", ["8.000"], ago(hours=11),
         date.today() + timedelta(days=10),
     )
     body = client.get(f"/api/issues/{issue['id']}", headers=admin_headers).json()
@@ -267,12 +267,16 @@ def test_historical_times_idempotency_and_ordering_validation(
         headers=admin_headers,
     )
     assert future_issue.status_code == 400
-    future_return = client.post(
+    # 退料时间最晚可登记到原领用时间的次日；超过次日仍然拒绝。
+    beyond_next_day = client.post(
         f"/api/issues/{created.json()['id']}/return",
-        json={"request_id": "time-return-future", "returned_at": (datetime.now(TZ) + timedelta(hours=1)).isoformat()},
+        json={
+            "request_id": "time-return-beyond-next-day",
+            "returned_at": (ago(hours=8) + timedelta(days=2)).isoformat(),
+        },
         headers=admin_headers,
     )
-    assert future_return.status_code == 400
+    assert beyond_next_day.status_code == 400
     future_inbound = client.post(
         "/api/inbounds",
         json=make_inbound_payload(

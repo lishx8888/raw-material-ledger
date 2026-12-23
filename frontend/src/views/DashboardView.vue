@@ -1,134 +1,291 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { RefreshRight, Right } from '@element-plus/icons-vue'
-import { fetchDashboard } from '../api/resources'
+import { RefreshRight, Search } from '@element-plus/icons-vue'
+import { fetchIssuablePackages } from '../api/operations'
 import AsyncState from '../components/AsyncState.vue'
-import { useAuthStore } from '../stores/auth'
-import type { DashboardData } from '../types/api'
+import type { IssuablePackage, LotStatus } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
-import { formatDateTime, formatWeight } from '../utils/format'
+import { formatDate, formatDateTime, formatWeight, sumWeights } from '../utils/format'
+import { materialNameKey } from '../utils/materials'
 
-const router = useRouter()
-const auth = useAuthStore()
-const data = ref<DashboardData | null>(null)
+const packages = ref<IssuablePackage[]>([])
 const loading = ref(false)
 const loadError = ref('')
+const keyword = ref('')
+const appliedKeyword = ref('')
 const refreshedAt = ref('')
-const canCreateInbound = computed(() => auth.hasRole(['ADMIN', 'WAREHOUSE']))
+const hasFilters = computed(() => Boolean(appliedKeyword.value.trim()))
 
-async function loadDashboard() {
+interface QueueDisplayRow {
+  key: string
+  material_id: number
+  material_code: string
+  material_name: string
+  supplier: string | null
+  unit: string
+  received_at: string | null
+  expiry_date: string | null
+  package_weight: string
+  lot_status: LotStatus
+  lot_number: string
+  packageRange: string
+  current_weight: string
+  opened: boolean
+  isLastReturned: boolean
+  packageCount: number
+}
+
+interface MaterialSummaryRow {
+  key: string
+  material_name: string
+  material_codes: string
+  unit: string
+  total_weight: string
+  last_return_weight: string | null
+  last_return_lot_number: string | null
+  last_return_expiry_date: string | null
+  package_total: number
+  packages: QueueDisplayRow[]
+}
+
+const rows = computed(() => {
+  const word = appliedKeyword.value.trim().toLowerCase()
+  if (!word) return packages.value
+  return packages.value.filter((row) =>
+    [row.material_name, row.material_code, row.supplier || '', row.lot_number]
+      .some((value) => value.toLowerCase().includes(word)),
+  )
+})
+
+function packageRange(packages: IssuablePackage[]): string {
+  const first = packages[0]
+  if (packages.length === 1) return `第 ${first.package_no} 包`
+  const numbers = packages.map((item) => item.package_no)
+  const rangeStart = numbers[0]
+  const rangeEnd = numbers[numbers.length - 1]
+  const continuous = numbers.length === rangeEnd - rangeStart + 1
+  const rangeText = continuous
+    ? `${rangeStart}–${rangeEnd}`
+    : `${numbers.slice(0, 4).join('、')}${numbers.length > 4 ? ' 等' : ''}`
+  return `第 ${rangeText} 包`
+}
+
+const displayRows = computed<QueueDisplayRow[]>(() => {
+  const merged: { source: IssuablePackage; packages: IssuablePackage[] }[] = []
+  for (const item of rows.value) {
+    const last = merged[merged.length - 1]
+    if (
+      !item.opened
+      && last
+      && !last.source.opened
+      && last.source.lot_id === item.lot_id
+      && last.source.material_id === item.material_id
+    ) {
+      last.packages.push(item)
+    } else {
+      merged.push({ source: item, packages: [item] })
+    }
+  }
+  return merged.map((group) => {
+    const first = group.source
+    const count = group.packages.length
+    return {
+      key: first.opened
+        ? `pkg-${first.package_id}`
+        : `lot-${first.lot_id}-unopened-${first.package_id}-${count}`,
+      material_id: first.material_id,
+      material_code: first.material_code,
+      material_name: first.material_name,
+      supplier: first.supplier,
+      unit: first.unit,
+      received_at: first.received_at,
+      expiry_date: first.expiry_date,
+      package_weight: first.package_weight,
+      lot_status: first.lot_status,
+      lot_number: first.lot_number,
+      packageRange: packageRange(group.packages),
+      current_weight: first.opened
+        ? first.current_weight
+        : (sumWeights(group.packages.map((item) => item.current_weight)) ?? '0.000'),
+      opened: first.opened,
+      isLastReturned: group.packages.some((item) => item.is_last_returned),
+      packageCount: count,
+    }
+  })
+})
+
+const summaryRows = computed<MaterialSummaryRow[]>(() => {
+  const grouped = new Map<string, QueueDisplayRow[]>()
+  for (const row of displayRows.value) {
+    const key = materialNameKey(row.material_name)
+    const existing = grouped.get(key)
+    if (existing) existing.push(row)
+    else grouped.set(key, [row])
+  }
+  return [...grouped.entries()].map(([key, group]) => {
+    const first = group[0]
+    const groupPackages = rows.value.filter(
+      (item) => materialNameKey(item.material_name) === key,
+    )
+    const codes = [...new Set(groupPackages.map((item) => item.material_code))]
+    const returnSource = groupPackages[0]
+    return {
+      key,
+      material_name: first.material_name,
+      material_codes: codes.join('、'),
+      unit: first.unit,
+      total_weight: sumWeights(group.map((item) => item.current_weight)) ?? '0.000',
+      last_return_weight: returnSource?.last_return_weight ?? null,
+      last_return_lot_number: returnSource?.last_return_lot_number ?? null,
+      last_return_expiry_date: returnSource?.last_return_expiry_date ?? null,
+      package_total: group.reduce((total, item) => total + item.packageCount, 0),
+      packages: group,
+    }
+  })
+})
+
+async function load() {
   if (loading.value) return
   loading.value = true
   loadError.value = ''
+  appliedKeyword.value = keyword.value.trim()
   try {
-    data.value = await fetchDashboard()
+    packages.value = await fetchIssuablePackages()
     refreshedAt.value = formatDateTime(new Date().toISOString())
   } catch (error) {
-    loadError.value = getErrorMessage(error, '工作台数据加载失败')
+    loadError.value = getErrorMessage(error, '可领用包装加载失败')
   } finally {
     loading.value = false
   }
 }
 
-function go(path: string) {
-  void router.push(path)
+function resetFilters() {
+  keyword.value = ''
+  appliedKeyword.value = ''
+  void load()
 }
 
-onMounted(loadDashboard)
+onMounted(load)
 </script>
 
 <template>
-  <div class="page dashboard-page">
+  <div class="page">
     <div class="page-heading">
       <div class="page-heading__copy">
         <h1>工作台</h1>
-        <p>优先处理待办批次，重量数据均来自库存汇总接口。</p>
+        <p>默认按原料汇总当前可领用库存总量与最近一次有效退料的数量、批号、有效期；鼠标停留在原料上可查看按先进先出排列的包装明细。</p>
       </div>
       <div class="page-heading__actions">
         <span v-if="refreshedAt" class="refresh-time numeric">更新于 {{ refreshedAt }}</span>
-        <el-button :icon="RefreshRight" :loading="loading" @click="loadDashboard">刷新</el-button>
+        <el-button :icon="RefreshRight" :loading="loading" @click="load">刷新</el-button>
       </div>
     </div>
 
+    <section class="toolbar" aria-label="可领用原料搜索">
+      <div class="toolbar__field">
+        <label for="workspace-keyword">关键词</label>
+        <el-input
+          id="workspace-keyword"
+          v-model="keyword"
+          clearable
+          placeholder="原料名称、编码、供应商或批号"
+          style="width: 300px"
+          @keyup.enter="load"
+          @clear="load"
+        />
+      </div>
+      <el-button type="primary" :icon="Search" :loading="loading" @click="load">搜索</el-button>
+      <el-button :disabled="loading" @click="resetFilters">重置</el-button>
+    </section>
+
     <el-alert
-      v-if="loadError && data"
+      v-if="loadError && packages.length"
       type="error"
       :title="`刷新失败：${loadError}，当前保留上次成功数据。`"
       show-icon
       :closable="false"
     />
 
-    <AsyncState :loading="loading && !data" :error="data ? '' : loadError" loading-text="正在汇总待办与库存重量…" @retry="loadDashboard">
-      <template v-if="data">
-        <section class="metric-strip" aria-label="库存与待办摘要">
-          <button class="metric-item" type="button" @click="go('/sampling')">
-            <span class="metric-item__label">待取样</span>
-            <span class="metric-item__value numeric">{{ data.pending_inbound_count }}<small>单</small></span>
-            <span class="metric-item__link">进入取样 <el-icon><Right /></el-icon></span>
-          </button>
-          <button class="metric-item" type="button" @click="go('/returns')">
-            <span class="metric-item__label">待退料</span>
-            <span class="metric-item__value numeric">{{ data.pending_return_count }}<small>单</small></span>
-            <span class="metric-item__link">查看入口 <el-icon><Right /></el-icon></span>
-          </button>
-          <button class="metric-item metric-item--warning" type="button" @click="go('/expiry')">
-            <span class="metric-item__label">临期批次</span>
-            <span class="metric-item__value numeric">{{ data.expiring_lot_count }}<small>批</small></span>
-            <span class="metric-item__link">查看有效期 <el-icon><Right /></el-icon></span>
-          </button>
-          <button class="metric-item metric-item--danger" type="button" @click="go('/inventory')">
-            <span class="metric-item__label">过期重量</span>
-            <span class="metric-item__value metric-item__value--weight numeric">{{ formatWeight(data.expired_weight) }}<small>kg</small></span>
-            <span class="metric-item__link">查看库存入口 <el-icon><Right /></el-icon></span>
-          </button>
-          <button class="metric-item metric-item--primary" type="button" @click="go('/inventory')">
-            <span class="metric-item__label">可用重量</span>
-            <span class="metric-item__value metric-item__value--weight numeric">{{ formatWeight(data.available_weight) }}<small>kg</small></span>
-            <span class="metric-item__link">查看库存入口 <el-icon><Right /></el-icon></span>
-          </button>
-        </section>
-
-        <div class="dashboard-grid">
-          <section class="work-queue" aria-labelledby="queue-title">
-            <div class="section-heading">
-              <div>
-                <h2 id="queue-title">业务处理入口</h2>
-                <p>按标准流程登记，不在前端直接修改库存余额。</p>
-              </div>
-            </div>
-            <div class="queue-list">
-              <button v-if="canCreateInbound" type="button" @click="go('/inbounds?action=create')">
-                <span class="queue-index numeric">01</span>
-                <span><strong>登记新入库</strong><small>选择原料，录入本批次规格与实际包装数量</small></span>
-                <el-icon><Right /></el-icon>
-              </button>
-              <button type="button" @click="go('/sampling')">
-                <span class="queue-index numeric">02</span>
-                <span><strong>处理待取样批次</strong><small>当前 {{ data.pending_inbound_count }} 单待处理，选择一个包装取样</small></span>
-                <el-icon><Right /></el-icon>
-              </button>
-              <button type="button" @click="go('/inbounds')">
-                <span class="queue-index numeric">03</span>
-                <span><strong>核对入库与包装</strong><small>查看批次、取样记录及每包当前余量</small></span>
-                <el-icon><Right /></el-icon>
-              </button>
-            </div>
-          </section>
-
-          <aside class="workflow-note" aria-labelledby="workflow-title">
-            <span class="workflow-note__kicker">标准流程</span>
-            <h2 id="workflow-title">先取样，再形成可用库存</h2>
-            <ol>
-              <li><span>1</span>建立并启用原料资料</li>
-              <li><span>2</span>按单批次登记入库</li>
-              <li><span>3</span>从一个包装中按配置量取样</li>
-              <li><span>4</span>按需求量领用并完成退料</li>
-            </ol>
-            <p>整包装的实际规格以入库批次为准；散包装按实际来货重量登记。</p>
-          </aside>
-        </div>
+    <AsyncState
+      :loading="loading && !packages.length"
+      :error="packages.length ? '' : loadError"
+      :empty="!loading && !loadError && !summaryRows.length"
+      :empty-text="hasFilters ? '没有符合筛选条件的可领用原料' : '当前没有可领用的原料包装'"
+      :empty-description="hasFilters ? '可调整关键词后重新搜索。' : '已完成取样、未过期且状态可用的包装会汇总到这里。'"
+      loading-text="正在按原料汇总可领用库存…"
+      @retry="load"
+    >
+      <template #empty-action>
+        <el-button v-if="hasFilters" @click="resetFilters">清除筛选</el-button>
       </template>
+
+      <section class="table-panel" aria-label="原料库存汇总">
+        <div class="table-panel__header">
+          <span>原料库存汇总（按原料名称归并）</span>
+          <el-button text :icon="RefreshRight" :loading="loading" @click="load">刷新</el-button>
+        </div>
+        <el-table v-loading="loading" :data="summaryRows" row-key="key" stripe class="summary-table">
+          <el-table-column label="原料名称 / 编码" min-width="200" fixed="left">
+            <template #default="{ row }">
+              <el-popover trigger="hover" placement="right-start" :width="800" :show-after="150" :hide-after="0">
+                <template #reference>
+                  <span class="material-trigger">
+                    <span class="cell-primary">{{ row.material_name }}</span>
+                    <span class="cell-secondary">编码：{{ row.material_codes }}</span>
+                  </span>
+                </template>
+                <div class="detail-popover">
+                  <div class="detail-popover__title">
+                    <span>{{ row.material_name }} · 包装明细</span>
+                    <span class="muted-text">总包数：{{ row.package_total }} 包</span>
+                  </div>
+                  <div v-for="item in row.packages" :key="item.key" class="detail-popover__row">
+                    <span class="detail-cell cell-primary numeric" :title="item.lot_number">{{ item.lot_number }}</span>
+                    <span class="detail-cell detail-package numeric" :title="item.packageRange">{{ item.packageRange }}</span>
+                    <span class="detail-cell detail-opening">{{ item.opened ? '已开封' : '未开封' }}</span>
+                    <span class="detail-cell detail-last-return">
+                      <el-tag v-if="item.isLastReturned" type="warning" effect="plain" size="small">上次退料</el-tag>
+                    </span>
+                    <span class="detail-cell detail-meta numeric">有效期 {{ formatDate(item.expiry_date) }}</span>
+                    <span class="detail-cell detail-meta numeric">{{ formatWeight(item.package_weight, item.unit) }} {{ item.unit }}/包</span>
+                    <strong class="detail-cell detail-weight numeric">{{ formatWeight(item.current_weight, item.unit) }} {{ item.unit }}</strong>
+                  </div>
+                </div>
+              </el-popover>
+            </template>
+          </el-table-column>
+          <el-table-column label="总包装数（包）" width="124" align="right">
+            <template #default="{ row }">
+              <span class="numeric">{{ row.package_total }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="库存总数量" width="166" align="right">
+            <template #default="{ row }">
+              <span class="weight-value numeric total-weight">{{ formatWeight(row.total_weight, row.unit) }} {{ row.unit }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="上次退料数量" width="166" align="right">
+            <template #default="{ row }">
+              <span class="numeric">{{ row.last_return_weight === null ? '—' : `${formatWeight(row.last_return_weight, row.unit)} ${row.unit}` }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="上次退料批号" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span class="cell-primary numeric">{{ row.last_return_lot_number || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="上次退料有效期" width="140">
+            <template #default="{ row }">
+              <span class="numeric">{{ formatDate(row.last_return_expiry_date) }}</span>
+            </template>
+          </el-table-column>
+          <template #empty><div class="empty-hint">当前没有可领用原料</div></template>
+        </el-table>
+        <div class="table-panel__footer">
+          <span>当前显示 {{ summaryRows.length }} 种原料，共 {{ displayRows.length }} 行包装明细</span>
+          <span>库存总数量为可领用包装余量合计；上次退料取最近一次有效退料</span>
+        </div>
+      </section>
     </AsyncState>
   </div>
 </template>
@@ -139,316 +296,88 @@ onMounted(loadDashboard)
   font-size: 11px;
 }
 
-.metric-strip {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(120px, 0.75fr)) repeat(2, minmax(200px, 1.25fr));
-  overflow: hidden;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  background: #fff;
+.return-tag {
+  margin-left: 6px;
 }
 
-.metric-item {
-  position: relative;
+.material-trigger {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   min-width: 0;
-  min-height: 152px;
-  padding: 20px;
-  border: 0;
-  border-right: 1px solid var(--border-color);
-  background: #fff;
-  color: var(--text-regular);
-  cursor: pointer;
-  text-align: left;
 }
 
-.metric-item:last-child {
-  border-right: 0;
-}
-
-.metric-item:hover {
-  background: var(--surface-muted);
-}
-
-.metric-item::before {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 3px;
-  background: transparent;
-  content: '';
-}
-
-.metric-item--warning::before {
-  background: var(--color-warning);
-}
-
-.metric-item--danger::before {
-  background: var(--color-danger);
-}
-
-.metric-item--primary::before {
-  background: var(--color-primary);
-}
-
-.metric-item__label {
-  color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.metric-item__value {
-  margin-top: 8px;
-  color: var(--text-strong);
-  font-size: 36px;
-  font-weight: 650;
-  line-height: 1.2;
-  letter-spacing: -0.04em;
-}
-
-.metric-item__value--weight {
-  font-size: clamp(24px, 2.2vw, 34px);
-}
-
-.metric-item--warning .metric-item__value {
-  color: var(--color-warning);
-}
-
-.metric-item--danger .metric-item__value {
-  color: var(--color-danger);
-}
-
-.metric-item--primary .metric-item__value {
-  color: var(--color-primary-dark);
-}
-
-.metric-item__value small {
-  margin-left: 8px;
-  color: var(--text-muted);
-  font-family: "Microsoft YaHei", sans-serif;
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0;
-}
-
-.metric-item__link {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: auto;
-  padding-top: 12px;
-  color: var(--color-primary);
-  font-size: 12px;
-}
-
-.dashboard-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(280px, 0.8fr);
-  gap: 16px;
-}
-
-.work-queue,
-.workflow-note {
-  border-top: 2px solid var(--color-primary);
-  background: #fff;
-}
-
-.work-queue {
-  border-right: 1px solid var(--border-color);
-  border-bottom: 1px solid var(--border-color);
-  border-left: 1px solid var(--border-color);
-}
-
-.section-heading {
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border-color);
-}
-
-.section-heading h2,
-.workflow-note h2 {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: 16px;
-}
-
-.section-heading p {
-  margin: 4px 0 0;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.queue-list button {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) 20px;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  min-height: 72px;
-  padding: 12px 20px;
-  border: 0;
-  border-bottom: 1px solid var(--border-color);
-  background: #fff;
-  color: var(--text-regular);
-  cursor: pointer;
-  text-align: left;
-}
-
-.queue-list button:last-child {
-  border-bottom: 0;
-}
-
-.queue-list button:hover {
-  background: var(--surface-muted);
-}
-
-.queue-list strong,
-.queue-list small {
-  display: block;
-}
-
-.queue-list strong {
-  color: var(--text-strong);
-  font-size: 14px;
-}
-
-.queue-list small {
-  margin-top: 4px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.queue-index {
-  color: var(--border-strong);
-  font-size: 20px;
-}
-
-.queue-list .el-icon {
+.material-trigger:hover .cell-primary {
   color: var(--color-primary);
 }
 
-.workflow-note {
-  padding: 20px;
-  border-right: 1px solid var(--border-color);
-  border-bottom: 1px solid var(--border-color);
-  border-left: 1px solid var(--border-color);
+.total-weight {
+  font-size: 15px;
 }
 
-.workflow-note__kicker {
-  display: block;
-  margin-bottom: 8px;
-  color: var(--color-primary);
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-}
-
-.workflow-note ol {
+.detail-popover {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin: 20px 0;
-  padding: 0;
-  list-style: none;
+  gap: 6px;
 }
 
-.workflow-note li {
+.detail-popover__title {
   display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.detail-popover__row {
+  display: grid;
+  grid-template-columns: 170px 96px 64px 70px 112px 104px minmax(88px, 1fr);
   align-items: center;
   gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-color);
+  border-left: 3px solid var(--color-primary);
+  border-radius: 4px;
+  background: #fff;
+  font-size: 11px;
 }
 
-.workflow-note li span {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
-  border: 1px solid var(--border-strong);
-  border-radius: 50%;
-  color: var(--color-primary);
-  font-family: Consolas, monospace;
+.detail-cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-cell.cell-primary {
+  display: block;
   font-size: 12px;
 }
 
-.workflow-note > p {
-  margin: 0;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-color);
+.detail-package {
+  color: var(--text-regular);
+  font-size: 12px;
+}
+
+.detail-opening {
+  color: var(--text-regular);
+}
+
+.detail-last-return {
+  display: flex;
+  align-items: center;
+  overflow: visible;
+}
+
+.detail-meta {
   color: var(--text-muted);
-  font-size: 12px;
 }
 
-@media (max-width: 1280px) {
-  .metric-strip {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .metric-item {
-    min-height: 136px;
-    border-bottom: 1px solid var(--border-color);
-  }
-
-  .metric-item:nth-child(3) {
-    border-right: 0;
-  }
-
-  .metric-item:nth-child(4),
-  .metric-item:nth-child(5) {
-    border-bottom: 0;
-  }
-
-  .metric-item:nth-child(4) {
-    grid-column: span 1;
-  }
-
-  .metric-item:nth-child(5) {
-    grid-column: span 2;
-  }
-}
-
-@media (max-width: 800px) {
-  .dashboard-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 640px) {
-  .refresh-time {
-    display: none;
-  }
-
-  .metric-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .metric-item {
-    min-height: 132px;
-    padding: 16px;
-    border-right: 1px solid var(--border-color) !important;
-    border-bottom: 1px solid var(--border-color) !important;
-  }
-
-  .metric-item:nth-child(even) {
-    border-right: 0 !important;
-  }
-
-  .metric-item:nth-child(5) {
-    grid-column: 1 / -1;
-    border-right: 0 !important;
-    border-bottom: 0 !important;
-  }
-
-  .metric-item__value {
-    font-size: 30px;
-  }
-
-  .metric-item__value--weight {
-    font-size: 24px;
-  }
-
-  .queue-list button {
-    padding: 12px;
-  }
+.detail-weight {
+  color: var(--color-primary-dark);
+  font-size: 14px;
+  text-align: right;
 }
 </style>

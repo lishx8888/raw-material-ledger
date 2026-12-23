@@ -5,7 +5,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models.inventory import InventoryLot
+from app.models.inventory import InventoryLot, InventoryPackage
 from app.models.transaction import (
     InboundOrder,
     InventoryTransaction,
@@ -79,12 +79,43 @@ def delete_inbound(db: Session, inbound_id: int) -> DeletionResponse:
             ).all()
         )
         _hard_delete_transactions(db, transactions)
+        has_downstream = (
+            lot.sample_record is not None
+            or db.scalar(
+                select(SampleRecord.id).where(SampleRecord.lot_id == lot.id).limit(1)
+            )
+            is not None
+            or db.scalar(
+                select(InventoryTransaction.id)
+                .where(InventoryTransaction.lot_id == lot.id)
+                .limit(1)
+            )
+            is not None
+            or db.scalar(
+                select(InventoryTransactionPackage.id)
+                .where(InventoryTransactionPackage.lot_id == lot.id)
+                .limit(1)
+            )
+            is not None
+            or db.scalar(
+                select(ReturnOrder.id).where(ReturnOrder.lot_id == lot.id).limit(1)
+            )
+            is not None
+        )
         lot.inbound_order = None
         lot.pending_order_no = order.order_no
         if lot.sample_record is not None:
             lot.sample_record.pending_reentry = True
         db.delete(order)
         db.flush()
+        if not has_downstream:
+            # 无取样、流水和退料等下游记录时，随入库单一并清理孤立批次与包装，
+            # 避免没有入库记录的零余量批次继续出现在库存包装列表中。
+            db.execute(
+                delete(InventoryPackage).where(InventoryPackage.lot_id == lot.id)
+            )
+            db.execute(delete(InventoryLot).where(InventoryLot.id == lot.id))
+            db.flush()
         result = replay_material(
             db,
             lot.material_id,
@@ -115,9 +146,40 @@ def delete_sample(db: Session, sample_id: int) -> DeletionResponse:
             ).all()
         )
         _hard_delete_transactions(db, transactions)
-        material_id = sample.lot.material_id
+        lot = sample.lot
+        material_id = lot.material_id
         db.delete(sample)
         db.flush()
+        if lot.inbound_order_id is None:
+            has_references = (
+                db.scalar(
+                    select(SampleRecord.id).where(SampleRecord.lot_id == lot.id).limit(1)
+                )
+                is not None
+                or db.scalar(
+                    select(InventoryTransaction.id)
+                    .where(InventoryTransaction.lot_id == lot.id)
+                    .limit(1)
+                )
+                is not None
+                or db.scalar(
+                    select(InventoryTransactionPackage.id)
+                    .where(InventoryTransactionPackage.lot_id == lot.id)
+                    .limit(1)
+                )
+                is not None
+                or db.scalar(
+                    select(ReturnOrder.id).where(ReturnOrder.lot_id == lot.id).limit(1)
+                )
+                is not None
+            )
+            if not has_references:
+                # 原入库单已删除且最后一个取样记录也删除后，清理无引用的孤立批次与包装。
+                db.execute(
+                    delete(InventoryPackage).where(InventoryPackage.lot_id == lot.id)
+                )
+                db.execute(delete(InventoryLot).where(InventoryLot.id == lot.id))
+                db.flush()
         result = replay_material(
             db,
             material_id,

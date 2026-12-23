@@ -7,7 +7,7 @@ import { usePayloadRequestId } from '../composables/usePayloadRequestId'
 import { useAuthStore } from '../stores/auth'
 import type { IssueRecord } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
-import { currentDateTimeValue, DATETIME_VALUE_FORMAT, disableFutureDate, formatDateTime, formatWeight, isWeightGreaterThan } from '../utils/format'
+import { currentDateTimeValue, DATETIME_VALUE_FORMAT, defaultReturnDateTimeValue, disableAfterLimit, formatDateTime, formatWeight, isWeightGreaterThan, returnTimeLimit } from '../utils/format'
 import IssueDetailContent from './IssueDetailContent.vue'
 
 const props = defineProps<{ modelValue: boolean; issue: IssueRecord | null }>()
@@ -19,8 +19,18 @@ const saving = ref(false)
 const error = ref('')
 const result = ref<IssueRecord | null>(null)
 const visible = computed({ get: () => props.modelValue, set: (value) => emit('update:modelValue', value) })
-const canReturn = computed(() => auth.hasRole(['ADMIN', 'WAREHOUSE']) && props.issue?.status === 'ISSUED')
-const canSubmit = computed(() => canReturn.value && Boolean(returnedAt.value) && !saving.value)
+const canReturn = computed(() => auth.hasPermission('return.create') && props.issue?.status === 'ISSUED')
+const returnLimit = computed(() => returnTimeLimit(props.issue?.issued_at))
+const disabledDate = computed(() => disableAfterLimit(returnLimit.value))
+const returnedAtError = computed(() => {
+  if (!returnedAt.value) return ''
+  const value = dayjs(returnedAt.value)
+  if (!value.isValid()) return '退料时间格式不正确'
+  if (props.issue?.issued_at && value.isBefore(dayjs(props.issue.issued_at))) return '退料时间不得早于原领用时间'
+  if (value.isAfter(dayjs(returnLimit.value))) return props.issue?.issued_at ? '退料时间不得晚于原领用时间的次日' : '退料时间不得晚于当前时间'
+  return ''
+})
+const canSubmit = computed(() => canReturn.value && Boolean(returnedAt.value) && !returnedAtError.value && !saving.value)
 const lastConsumed = computed(() => props.issue?.packages.filter((item) => isWeightGreaterThan(item.weight, '0')).at(-1) || null)
 const lastLotExpired = computed(() => Boolean(lastConsumed.value?.expiry_date && returnedAt.value && dayjs(returnedAt.value).format('YYYY-MM-DD') > lastConsumed.value.expiry_date))
 const { requestId, regenerate } = usePayloadRequestId(() => ({ issue_id: props.issue?.id, returned_at: returnedAt.value || null, remark: remark.value.trim() || null }), visible)
@@ -46,8 +56,15 @@ async function submit() {
   } finally { saving.value = false }
 }
 
+function defaultReturnedAt(issue: IssueRecord | null): string {
+  const selected = issue?.material.material_category === 'PACKAGING' ? (issue.material.packaging_kind || 'OUTER') : null
+  const candidate = dayjs(defaultReturnDateTimeValue(issue?.issued_at, selected))
+  const limit = dayjs(returnTimeLimit(issue?.issued_at))
+  return (candidate.isAfter(limit) ? limit : candidate).format(DATETIME_VALUE_FORMAT)
+}
+
 watch(() => props.modelValue, (open) => {
-  if (open) { remark.value = ''; returnedAt.value = currentDateTimeValue(); error.value = ''; result.value = null; regenerate() }
+  if (open) { remark.value = ''; returnedAt.value = defaultReturnedAt(props.issue); error.value = ''; result.value = null; regenerate() }
 })
 </script>
 
@@ -59,10 +76,11 @@ watch(() => props.modelValue, (open) => {
       <el-alert v-else type="info" :title="`跨批次余料统一归入最后消耗批次 ${lastConsumed?.lot_number || '—'}，不回到其他批次`" show-icon :closable="false" class="return-alert" />
       <IssueDetailContent :issue="issue" />
       <el-form label-position="top" class="return-form" @submit.prevent="submit">
-        <el-form-item label="退料业务时间" required><el-date-picker v-model="returnedAt" type="datetime" :value-format="DATETIME_VALUE_FORMAT" :disabled-date="disableFutureDate" placeholder="不得早于原领用时间或晚于当前时间" :disabled="saving" style="width: 100%" /></el-form-item>
-        <el-alert type="info" title="可补录过去退料；后端按该时点重放并联动重排后续领退料，保留旧版本。退料时间不得早于原领用时间。" show-icon :closable="false" class="return-alert" />
+        <el-form-item label="退料业务时间" required><el-date-picker v-model="returnedAt" type="datetime" :value-format="DATETIME_VALUE_FORMAT" :disabled-date="disabledDate" placeholder="不得早于原领用时间，也不得晚于原领用时间的次日" :disabled="saving" style="width: 100%" /></el-form-item>
+        <el-alert type="info" title="可补录过去退料；后端按该时点重放并联动重排后续领退料，保留旧版本。退料时间不得早于原领用时间，最晚可登记到原领用时间的次日。" show-icon :closable="false" class="return-alert" />
         <el-form-item label="退料备注（选填）"><el-input v-model="remark" type="textarea" :rows="3" maxlength="500" show-word-limit :disabled="saving" /></el-form-item>
       </el-form>
+      <el-alert v-if="returnedAtError" type="error" :title="returnedAtError" show-icon :closable="false" class="return-alert" />
       <el-alert v-if="!canReturn" type="warning" title="当前角色或单据状态不允许退料；仅 ADMIN/WAREHOUSE 可处理 ISSUED 状态领用单" show-icon :closable="false" />
       <el-alert v-if="error" type="error" :title="error" show-icon :closable="false" />
     </template>

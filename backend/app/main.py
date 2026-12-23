@@ -10,7 +10,9 @@ from app.config import get_settings
 from app.database import SessionLocal
 from app.routers import (
     auth,
+    bulk_imports,
     configs,
+    employees,
     health,
     inbounds,
     initial_stocks,
@@ -21,6 +23,7 @@ from app.routers import (
     monitoring,
     returns,
     stocks,
+    suppliers,
     users,
 )
 
@@ -46,6 +49,7 @@ app = FastAPI(
 )
 app.include_router(health.router)
 app.include_router(auth.router)
+app.include_router(bulk_imports.router)
 app.include_router(users.router)
 app.include_router(materials.router)
 app.include_router(inbounds.router)
@@ -57,3 +61,6 @@ app.include_router(ledger.router)
 app.include_router(configs.router)
 app.include_router(monitoring.router)
 app.include_router(initial_stocks.router)
+app.include_router(suppliers.router)
+app.include_router(employees.router)
+app.include_router(employees.defaults_router)

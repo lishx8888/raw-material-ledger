@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, RefreshRight, Search } from '@element-plus/icons-vue'
+import { RefreshRight, Search, Upload } from '@element-plus/icons-vue'
 import { deleteIssue, fetchIssues } from '../api/operations'
 import { fetchMaterials } from '../api/resources'
 import AsyncState from '../components/AsyncState.vue'
-import IssueCreateDrawer from '../components/IssueCreateDrawer.vue'
+import BulkImportDialog from '../components/BulkImportDialog.vue'
+import IssueCreatePanel from '../components/IssueCreatePanel.vue'
 import IssueDetailDrawer from '../components/IssueDetailDrawer.vue'
+import IssueEditDialog from '../components/IssueEditDialog.vue'
 import IssueTable from '../components/IssueTable.vue'
 import { useAuthStore } from '../stores/auth'
 import type { IssueRecord, IssueStatus, Material } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
+import { groupMaterialsByName } from '../utils/materials'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -20,16 +23,23 @@ const materials = ref<Material[]>([])
 const loading = ref(false)
 const error = ref('')
 const materialError = ref('')
+const materialsLoading = ref(false)
 const status = ref<'' | IssueStatus>('')
 const materialId = ref<number | null>(null)
 const orderNo = ref('')
-const createOpen = ref(false)
+const createPanelRef = ref<InstanceType<typeof IssueCreatePanel> | null>(null)
 const detailOpen = ref(false)
 const selectedId = ref<number | null>(null)
-const canPost = computed(() => auth.hasRole(['ADMIN', 'WAREHOUSE', 'PRODUCTION']))
-const canDelete = computed(() => auth.hasRole(['ADMIN']))
+const editOpen = ref(false)
+const editingIssue = ref<IssueRecord | null>(null)
+const bulkImportOpen = ref(false)
+const canPost = computed(() => auth.hasPermission('issue.create'))
+const canEdit = computed(() => auth.hasPermission('issue.edit'))
+const canDelete = computed(() => auth.hasPermission('issue.delete'))
+const canReturn = computed(() => auth.hasPermission('return.create'))
 const deletingId = ref<number | null>(null)
 const hasFilters = computed(() => Boolean(status.value || materialId.value || orderNo.value.trim()))
+const materialGroups = computed(() => groupMaterialsByName(materials.value))
 
 async function load() {
   if (loading.value) return
@@ -43,13 +53,21 @@ async function load() {
 }
 
 async function loadMaterials() {
+  materialsLoading.value = true
   materialError.value = ''
   try { materials.value = await fetchMaterials({ limit: 200 }) }
   catch (reason) { materialError.value = getErrorMessage(reason, '原料选项加载失败') }
+  finally { materialsLoading.value = false }
+}
+
+async function focusCreate() {
+  await nextTick()
+  createPanelRef.value?.focus?.()
 }
 
 function reset() { status.value = ''; materialId.value = null; orderNo.value = ''; void load() }
 function detail(row: IssueRecord) { selectedId.value = row.id; detailOpen.value = true }
+function openEdit(row: IssueRecord) { if (!canEdit.value) return; editingIssue.value = row; editOpen.value = true }
 function goReturn(row: IssueRecord) { void router.push({ name: 'returns', query: { issue: String(row.id) } }) }
 
 async function removeIssue(row: IssueRecord) {
@@ -80,31 +98,94 @@ onMounted(() => { void load(); void loadMaterials() })
 <template>
   <div class="page">
     <div class="page-heading">
-      <div class="page-heading__copy"><h1>领用管理</h1><p>先按生产需求试算，再由后端重新计算并过账；所有登录角色均可查看单据。</p></div>
-      <div class="page-heading__actions"><span v-if="!canPost" class="permission-note">当前角色可试算与查看，不能确认过账</span><el-button type="primary" :icon="Plus" @click="createOpen = true">新建领用 / 试算</el-button></div>
+      <div class="page-heading__copy">
+        <h1>领用管理</h1>
+        <p>左侧按生产需求试算并确认领用；按原料名称统一选包，过账结果以后端重算为准；右侧查看领用记录与退料进度。</p>
+      </div>
+      <div class="page-heading__actions">
+        <el-button v-if="canPost" :icon="Upload" @click="bulkImportOpen = true">批量导入</el-button>
+        <span v-if="!canPost" class="permission-note">当前角色可试算与查看，不能确认过账</span>
+      </div>
     </div>
 
-    <section class="toolbar" aria-label="领用记录筛选">
-      <div class="toolbar__field"><label for="issue-status">状态</label><el-select id="issue-status" v-model="status" style="width: 136px" @change="load"><el-option label="全部状态" value="" /><el-option label="待领用" value="PENDING" /><el-option label="待退料" value="ISSUED" /><el-option label="部分退料" value="PARTIALLY_RETURNED" /><el-option label="已退料" value="RETURNED" /><el-option label="已关闭" value="CLOSED" /></el-select></div>
-      <div class="toolbar__field"><label for="issue-material">原料</label><el-select id="issue-material" v-model="materialId" filterable clearable placeholder="全部原料" style="width: 220px" @change="load"><el-option v-for="item in materials" :key="item.id" :value="item.id" :label="`${item.code} / ${item.name}`" /></el-select></div>
-      <div class="toolbar__field"><label for="issue-order">领用单号</label><el-input id="issue-order" v-model="orderNo" clearable placeholder="输入单号关键词" style="width: 220px" @keyup.enter="load" @clear="load" /></div>
-      <el-button type="primary" :icon="Search" :loading="loading" @click="load">查询</el-button><el-button :disabled="loading" @click="reset">重置</el-button>
-    </section>
-    <el-alert v-if="materialError" type="warning" :title="materialError" show-icon :closable="false"><el-button text @click="loadMaterials">重新加载原料</el-button></el-alert>
-    <el-alert v-if="error && rows.length" type="error" :title="`刷新失败：${error}，保留上次成功数据。`" show-icon :closable="false" />
+    <div class="workspace-split">
+      <aside class="workspace-sidebar">
+        <IssueCreatePanel
+          ref="createPanelRef"
+          :materials="materials"
+          :materials-error="materialError"
+          :materials-loading="materialsLoading"
+          @saved="load"
+          @reload-materials="loadMaterials"
+        />
+      </aside>
 
-    <AsyncState :loading="loading && !rows.length" :error="rows.length ? '' : error" :empty="!loading && !error && !rows.length" :empty-text="hasFilters ? '没有符合筛选条件的领用单' : '暂无领用记录'" loading-text="正在加载领用记录…" @retry="load">
-      <template #empty-action><el-button v-if="hasFilters" @click="reset">清除筛选</el-button><el-button v-else type="primary" @click="createOpen = true">新建领用 / 试算</el-button></template>
-      <section class="table-panel">
-        <div class="table-panel__header"><span>领用单与退料进度</span><el-button text :icon="RefreshRight" :loading="loading" @click="load">刷新</el-button></div>
-        <IssueTable :rows="rows" :loading="loading" @detail="detail">
-          <template #actions="{ row }"><el-button text type="primary" @click="detail(row)">详情</el-button><el-button v-if="row.status === 'ISSUED' && !row.pending_reentry" text type="primary" @click="goReturn(row)">去退料</el-button><el-button v-if="canDelete" text type="danger" :loading="deletingId === row.id" @click="removeIssue(row)">删除</el-button></template>
-        </IssueTable>
-        <div class="table-panel__footer"><span>当前结果 {{ rows.length }} 条</span><span>{{ rows.length >= 200 ? '已达单次查询上限，请缩小筛选范围' : '详情展示包装消耗顺序及真实退料记录' }}</span></div>
+      <section class="table-panel records-panel" aria-label="领用记录">
+        <div class="table-panel__header">
+          <span>领用记录</span>
+          <el-button text :icon="RefreshRight" :loading="loading" @click="load">刷新</el-button>
+        </div>
+        <div class="records-panel__filters" aria-label="领用记录筛选">
+          <div class="toolbar__field">
+            <label for="issue-status">状态</label>
+            <el-select id="issue-status" v-model="status" placeholder="全部状态" style="width: 112px" @change="load">
+              <el-option label="全部状态" value="" />
+              <el-option label="待领用" value="PENDING" />
+              <el-option label="待退料" value="ISSUED" />
+              <el-option label="部分退料" value="PARTIALLY_RETURNED" />
+              <el-option label="已退料" value="RETURNED" />
+              <el-option label="已关闭" value="CLOSED" />
+            </el-select>
+          </div>
+          <div class="toolbar__field">
+            <label for="issue-material">原料名称</label>
+            <el-select id="issue-material" v-model="materialId" filterable clearable placeholder="全部原料名称" style="width: 170px" @change="load">
+              <el-option v-for="group in materialGroups" :key="group.representative.id" :value="group.representative.id" :label="group.label" />
+            </el-select>
+          </div>
+          <div class="toolbar__field">
+            <label for="issue-order">领用单号</label>
+            <el-input id="issue-order" v-model="orderNo" clearable placeholder="输入单号关键词" style="width: 140px" @keyup.enter="load" @clear="load" />
+          </div>
+          <el-button type="primary" :icon="Search" :loading="loading" @click="load">查询</el-button>
+          <el-button :disabled="loading" @click="reset">重置</el-button>
+        </div>
+
+        <div class="records-panel__body">
+          <el-alert v-if="error && rows.length" type="error" :title="`刷新失败：${error}，保留上次成功数据。`" show-icon :closable="false" />
+
+          <AsyncState
+            :loading="loading && !rows.length"
+            :error="rows.length ? '' : error"
+            :empty="!loading && !error && !rows.length"
+            :empty-text="hasFilters ? '没有符合筛选条件的领用单' : '暂无领用记录'"
+            :empty-description="hasFilters ? '可调整状态、原料名称或单号后重新查询。' : '在左侧录入需求并试算，确认过账后会显示在这里。'"
+            loading-text="正在加载领用记录…"
+            @retry="load"
+          >
+            <template #empty-action>
+              <el-button v-if="hasFilters" @click="reset">清除筛选</el-button>
+              <el-button v-else type="primary" @click="focusCreate">去左侧试算领用</el-button>
+            </template>
+
+            <div class="records-table-wrap">
+              <IssueTable :rows="rows" :loading="loading" height="100%" @detail="detail">
+                <template #actions="{ row }"><el-button text type="primary" @click="detail(row)">详情</el-button><el-button v-if="canEdit" text type="primary" @click="openEdit(row)">编辑</el-button><el-button v-if="canReturn && row.status === 'ISSUED' && !row.pending_reentry" text type="primary" @click="goReturn(row)">去退料</el-button><el-button v-if="canDelete" text type="danger" :loading="deletingId === row.id" @click="removeIssue(row)">删除</el-button></template>
+              </IssueTable>
+            </div>
+          </AsyncState>
+        </div>
+
+        <div class="table-panel__footer">
+          <span>当前结果 {{ rows.length }} 条</span>
+          <span>{{ rows.length >= 200 ? '已达单次查询上限，请缩小筛选范围' : '详情展示包装消耗顺序及真实退料记录' }}</span>
+        </div>
       </section>
-    </AsyncState>
-    <IssueCreateDrawer v-model="createOpen" :materials="materials" @saved="load" />
+    </div>
+
     <IssueDetailDrawer v-model="detailOpen" :issue-id="selectedId" />
+    <IssueEditDialog v-model="editOpen" :issue="editingIssue" @saved="load" />
+    <BulkImportDialog v-model="bulkImportOpen" operation="issue" @imported="load" />
   </div>
 </template>
 

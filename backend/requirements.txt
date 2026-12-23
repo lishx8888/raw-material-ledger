@@ -8,6 +8,5 @@ pydantic-settings>=2.7,<3.0
 PyJWT>=2.10,<3.0
 pwdlib[argon2]>=0.2,<1.0
 python-multipart>=0.0.20,<1.0
-httpx>=0.28,<1.0
-pytest>=8.3,<9.0
+openpyxl>=3.1,<4.0
 tzdata>=2025.1,<2027.0

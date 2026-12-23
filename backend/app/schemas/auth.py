@@ -16,4 +16,5 @@ class AuthenticatedUser(BaseModel):
     username: str
     full_name: str
     role: Role
+    permissions: list[str] = []
     is_active: bool

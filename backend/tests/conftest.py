@@ -1,4 +1,5 @@
 import os
+import tempfile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +11,7 @@ os.environ["ADMIN_PASSWORD"] = "AdminPass123!"
 os.environ["ADMIN_FULL_NAME"] = "测试管理员"
 os.environ["JWT_SECRET_KEY"] = "test-only-secret-key-with-at-least-32-characters"
 os.environ["APP_TIMEZONE"] = "Asia/Shanghai"
+os.environ["UPLOAD_DIR"] = tempfile.mkdtemp(prefix="rml-test-uploads-")
 
 from app.database import SessionLocal, engine
 from app.main import app
@@ -97,12 +99,8 @@ def material_factory(client, admin_headers):
         payload = {
             "code": code,
             "name": f"{code}原料",
-            "material_type": material_type,
-            "default_package_weight": (
-                "165.000" if material_type == "FULL_PACKAGE" else None
-            ),
-            "specification": "测试规格",
             "supplier": "默认供应商",
+            "unit": "kg",
             "is_active": True,
         }
         payload.update(overrides)

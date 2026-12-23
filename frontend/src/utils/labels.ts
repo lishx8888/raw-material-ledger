@@ -1,16 +1,13 @@
 import type { ExpiryStatus, InboundStatus, IssueStatus, LotStatus, MaterialType, PackageStatus, Role } from '../types/api'
+import { ROLE_LABELS } from './permissions'
 
-const roleLabels: Record<Role, string> = {
-  ADMIN: '系统管理员',
-  WAREHOUSE: '仓库管理员',
-  SAMPLER: '取样/质检员',
-  PRODUCTION: '生产/乳化员',
-  VIEWER: '只读用户',
-}
+export const DEFAULT_CORRECTION_REASON = '录入错误'
+
+
 
 const materialTypeLabels: Record<MaterialType, string> = {
   FULL_PACKAGE: '整包装',
-  BULK: '散包装',
+  BULK: '单独包装',
 }
 
 const inboundStatusLabels: Record<InboundStatus, string> = {
@@ -33,11 +30,19 @@ const packageStatusLabels: Record<PackageStatus, string> = {
 }
 
 export function roleLabel(role: Role | undefined): string {
-  return role ? roleLabels[role] : '—'
+  return role ? ROLE_LABELS[role] || role : '—'
 }
 
 export function materialTypeLabel(type: MaterialType): string {
   return materialTypeLabels[type]
+}
+
+export function packagingCountLabel(count: number): string {
+  return count === 1 ? '单独包装' : '整包装'
+}
+
+export function packagingCountTagType(count: number): 'primary' | 'info' {
+  return count === 1 ? 'info' : 'primary'
 }
 
 export function inboundStatusLabel(status: InboundStatus): string {

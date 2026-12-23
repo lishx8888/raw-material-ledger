@@ -3,11 +3,18 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { createMaterial, updateMaterial } from '../api/resources'
-import type { Material, MaterialCreate, MaterialType } from '../types/api'
+import SupplierAutocomplete from './SupplierAutocomplete.vue'
+import type { Material, MaterialCategory, MaterialCreate, PackagingKind, Supplier } from '../types/api'
 import { getErrorMessage } from '../utils/errors'
-import { normalizeWeight } from '../utils/format'
+import { materialUnit } from '../utils/materials'
 
-const props = defineProps<{ modelValue: boolean; material: Material | null }>()
+function handleCategoryChange(category: MaterialCategory) {
+  if (category === 'PACKAGING') form.unit = 'pc'
+  else if (form.unit.trim().toLowerCase() === 'pc') form.unit = 'kg'
+  formRef.value?.clearValidate(['packaging_kind'])
+}
+
+const props = withDefaults(defineProps<{ modelValue: boolean; material: Material | null; suppliers?: Supplier[] }>(), { suppliers: () => [] })
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
 
 const formRef = ref<FormInstance>()
@@ -16,9 +23,8 @@ const serverError = ref('')
 const form = reactive({
   code: '',
   name: '',
-  material_type: 'FULL_PACKAGE' as MaterialType,
-  default_package_weight: null as number | null,
-  specification: '',
+  material_category: 'RAW' as MaterialCategory,
+  packaging_kind: '' as PackagingKind | '',
   supplier: '',
   unit: 'kg',
   is_active: true,
@@ -39,22 +45,18 @@ const rules: FormRules = {
     { required: true, message: '请输入原料名称', trigger: 'blur' },
     { max: 128, message: '原料名称不能超过128个字符', trigger: 'blur' },
   ],
-  material_type: [{ required: true, message: '请选择包装类型', trigger: 'change' }],
-  default_package_weight: [
-    {
-      validator: (_rule, value: number | null, callback) => {
-        if (form.material_type === 'FULL_PACKAGE' && value !== null && value <= 0) {
-          callback(new Error('默认包装规格必须大于0'))
-        } else {
-          callback()
-        }
-      },
-      trigger: 'blur',
-    },
-  ],
   unit: [
     { required: true, message: '请输入计量单位', trigger: 'blur' },
     { max: 16, message: '计量单位不能超过16个字符', trigger: 'blur' },
+  ],
+  packaging_kind: [
+    {
+      validator: (_rule, value: string, callback) => {
+        if (form.material_category === 'PACKAGING' && !value) callback(new Error('请选择内包材或外包材'))
+        else callback()
+      },
+      trigger: 'change',
+    },
   ],
 }
 
@@ -62,36 +64,21 @@ function resetForm() {
   const material = props.material
   form.code = material?.code || ''
   form.name = material?.name || ''
-  form.material_type = material?.material_type || 'FULL_PACKAGE'
-  form.default_package_weight = material?.default_package_weight
-    ? Number(material.default_package_weight)
-    : null
-  form.specification = material?.material_type === 'BULK' ? '' : material?.specification || ''
+  form.material_category = material?.material_category || 'RAW'
+  form.packaging_kind = material?.material_category === 'PACKAGING' ? (material.packaging_kind || 'OUTER') : ''
   form.supplier = material?.supplier || ''
-  form.unit = material?.unit || 'kg'
+  form.unit = materialUnit(material)
   form.is_active = material?.is_active ?? true
   serverError.value = ''
   formRef.value?.clearValidate()
 }
 
-function handleTypeChange(type: MaterialType) {
-  if (type === 'BULK') {
-    form.default_package_weight = null
-    form.specification = ''
-  }
-}
-
 function buildPayload(): MaterialCreate {
-  const fullPackage = form.material_type === 'FULL_PACKAGE'
   return {
     code: form.code.trim().toUpperCase(),
     name: form.name.trim(),
-    material_type: form.material_type,
-    default_package_weight:
-      fullPackage && form.default_package_weight !== null
-        ? normalizeWeight(form.default_package_weight)
-        : null,
-    specification: fullPackage ? form.specification.trim() || null : null,
+    material_category: form.material_category,
+    packaging_kind: form.material_category === 'PACKAGING' ? (form.packaging_kind || null) : null,
     supplier: form.supplier.trim() || null,
     unit: form.unit.trim().toLowerCase(),
     is_active: form.is_active,
@@ -158,43 +145,30 @@ watch(
         <el-form-item label="原料名称" prop="name" required>
           <el-input v-model="form.name" maxlength="128" placeholder="请输入原料名称" :disabled="saving" />
         </el-form-item>
-        <el-form-item label="包装类型" prop="material_type" required>
-          <el-radio-group v-model="form.material_type" :disabled="saving" @change="handleTypeChange">
-            <el-radio-button value="FULL_PACKAGE">整包装</el-radio-button>
-            <el-radio-button value="BULK">散包装</el-radio-button>
+        <el-form-item label="计量单位" prop="unit" required>
+          <el-input v-model="form.unit" maxlength="16" :placeholder="form.material_category === 'PACKAGING' ? 'pc' : 'kg'" :disabled="saving || form.material_category === 'PACKAGING'" />
+        </el-form-item>
+        <el-form-item label="物料类别" prop="material_category" required>
+          <el-radio-group v-model="form.material_category" :disabled="saving" @change="handleCategoryChange">
+            <el-radio-button value="RAW">原料</el-radio-button>
+            <el-radio-button value="PACKAGING">包材</el-radio-button>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="计量单位" prop="unit" required>
-          <el-input v-model="form.unit" maxlength="16" placeholder="kg" :disabled="saving" />
+        <el-form-item v-if="form.material_category === 'PACKAGING'" label="包材类型" prop="packaging_kind" required>
+          <el-radio-group v-model="form.packaging_kind" :disabled="saving">
+            <el-radio-button value="INNER">内包材</el-radio-button>
+            <el-radio-button value="OUTER">外包材</el-radio-button>
+          </el-radio-group>
         </el-form-item>
 
-        <template v-if="form.material_type === 'FULL_PACKAGE'">
-          <el-form-item label="默认包装规格（kg/包，选填）" prop="default_package_weight">
-            <el-input-number
-              v-model="form.default_package_weight"
-              class="full-width-control"
-              :min="0.001"
-              :max="99999999999.999"
-              :precision="3"
-              :step="1"
-              :controls="false"
-              placeholder="例如 165.000"
-              :disabled="saving"
-            />
-          </el-form-item>
-          <el-form-item label="默认规格说明（选填）" prop="specification">
-            <el-input v-model="form.specification" maxlength="255" placeholder="例如 桶装，165kg/桶" :disabled="saving" />
-          </el-form-item>
-          <p class="form-help form-grid__full">
-            默认规格仅用于新建入库单时自动带出；实际包装规格以每个入库批次填写的数值为准。
-          </p>
-        </template>
-        <p v-else class="form-help form-grid__full">
-          散包装不保存默认包装规格和规格说明；保存时会清除这两项，入库按实际来货重量登记。
+        <p class="form-help form-grid__full">
+          原料名称是台账归集依据：领用选包、库存汇总、工作台、台账流水与 CSV 都会把同名原料（即使原料编码、规格或供应商不同）统一归集统计；编码仍须唯一。原料默认单位为 kg，包材统一为 pc（包装规格按 pc/包显示）；包材区分内包材（领用默认 17:00、退料默认次日 17:00）与外包材（领用默认 8:00、退料默认当天 17:00）；包材取样只登记确认信息，不扣减包装余量且不生成台账流水；已有批次的物料修改类别会按新类别重放库存流水并同步单位，请确认后再保存。已有批次或领退料记录的原料不能修改名称。
         </p>
 
+
+
         <el-form-item label="默认供应商（选填）" prop="supplier">
-          <el-input v-model="form.supplier" maxlength="128" placeholder="新建入库单时可修改" :disabled="saving" />
+          <SupplierAutocomplete v-model="form.supplier" :suppliers="props.suppliers" :category="form.material_category" :disabled="saving" placeholder="选择或输入默认供应商" />
         </el-form-item>
         <el-form-item label="启停状态" prop="is_active">
           <el-switch

@@ -13,7 +13,6 @@ import {
   multiplyWeight,
   normalizeWeight,
 } from '../utils/format'
-import { materialTypeLabel } from '../utils/labels'
 import { createRequestId } from '../utils/request'
 
 const props = defineProps<{
@@ -35,14 +34,12 @@ const form = reactive({
   material_id: null as number | null,
   lot_number: '',
   supplier: '',
-  supplier_batch_number: '',
   production_date: null as string | null,
   expiry_date: '',
   received_at: '',
   remark: '',
   package_weight: null as number | null,
   package_count: null as number | null,
-  actual_weight: null as number | null,
 })
 
 const visible = computed({
@@ -53,19 +50,14 @@ const activeMaterials = computed(() => props.materials.filter((item) => item.is_
 const selectedMaterial = computed(
   () => activeMaterials.value.find((item) => item.id === form.material_id) || null,
 )
-const isFullPackage = computed(() => selectedMaterial.value?.material_type === 'FULL_PACKAGE')
 const totalWeight = computed(() => {
   if (!selectedMaterial.value) return null
-  return isFullPackage.value
-    ? multiplyWeight(form.package_weight, form.package_count)
-    : normalizeWeight(form.actual_weight)
+  return multiplyWeight(form.package_weight, form.package_count)
 })
 const totalFormula = computed(() => {
   if (!selectedMaterial.value) return '选择原料并录入重量后显示计算过程'
-  if (isFullPackage.value) {
-    return `${formatWeight(form.package_weight)} kg/包 × ${form.package_count ?? '—'} 包`
-  }
-  return '散包装总重量 = 实际来货重量'
+  const count = form.package_count
+  return `${formatWeight(form.package_weight)} kg/包 × ${count ?? '—'} 包`
 })
 
 function validateDateOrder(_rule: unknown, _value: unknown, callback: (error?: Error) => void) {
@@ -79,14 +71,13 @@ function validateDateOrder(_rule: unknown, _value: unknown, callback: (error?: E
 const rules: FormRules = {
   material_id: [{ required: true, message: '请选择原料', trigger: 'change' }],
   lot_number: [
-    { required: true, message: '请输入内部批号', trigger: 'blur' },
-    { max: 100, message: '内部批号不能超过100个字符', trigger: 'blur' },
+    { required: true, message: '请输入原料/包材批号', trigger: 'blur' },
+    { max: 100, message: '原料/包材批号不能超过100个字符', trigger: 'blur' },
   ],
   supplier: [
     { required: true, message: '请输入本批次供应商', trigger: 'blur' },
     { max: 128, message: '供应商不能超过128个字符', trigger: 'blur' },
   ],
-  supplier_batch_number: [{ max: 100, message: '供应商批号不能超过100个字符', trigger: 'blur' }],
   production_date: [{ validator: validateDateOrder, trigger: 'change' }],
   expiry_date: [
     { required: true, message: '请选择有效期', trigger: 'change' },
@@ -94,8 +85,9 @@ const rules: FormRules = {
   ],
   package_weight: [
     {
+      required: true,
       validator: (_rule, value: number | null, callback) => {
-        if (isFullPackage.value && (value === null || value <= 0)) callback(new Error('请输入大于0的本批次包装规格'))
+        if (value === null || value <= 0) callback(new Error('请输入大于0的包装规格（kg/包）'))
         else callback()
       },
       trigger: 'blur',
@@ -103,17 +95,9 @@ const rules: FormRules = {
   ],
   package_count: [
     {
+      required: true,
       validator: (_rule, value: number | null, callback) => {
-        if (isFullPackage.value && (!value || !Number.isInteger(value) || value <= 0)) callback(new Error('请输入大于0的整数包装数量'))
-        else callback()
-      },
-      trigger: 'blur',
-    },
-  ],
-  actual_weight: [
-    {
-      validator: (_rule, value: number | null, callback) => {
-        if (selectedMaterial.value?.material_type === 'BULK' && (value === null || value <= 0)) callback(new Error('请输入大于0的实际来货重量'))
+        if (!value || !Number.isInteger(value) || value <= 0) callback(new Error('请输入大于0的整数包装数量'))
         else callback()
       },
       trigger: 'blur',
@@ -127,14 +111,12 @@ function resetForm() {
   form.material_id = null
   form.lot_number = ''
   form.supplier = ''
-  form.supplier_batch_number = ''
   form.production_date = null
   form.expiry_date = ''
   form.received_at = currentDateTimeValue()
   form.remark = ''
   form.package_weight = null
   form.package_count = null
-  form.actual_weight = null
   serverError.value = ''
   formRef.value?.clearValidate()
 }
@@ -143,29 +125,23 @@ function handleMaterialChange(materialId: number) {
   const material = activeMaterials.value.find((item) => item.id === materialId)
   if (!material) return
   form.supplier = material.supplier || ''
-  form.package_weight = material.material_type === 'FULL_PACKAGE' && material.default_package_weight
-    ? Number(material.default_package_weight)
-    : null
+  form.package_weight = null
   form.package_count = null
-  form.actual_weight = null
-  formRef.value?.clearValidate(['package_weight', 'package_count', 'actual_weight'])
+  formRef.value?.clearValidate(['package_weight', 'package_count'])
 }
 
 function buildPayload(): InboundCreate {
-  const fullPackage = isFullPackage.value
   return {
     request_id: requestId.value,
     material_id: form.material_id as number,
     lot_number: form.lot_number.trim(),
     supplier: form.supplier.trim(),
-    supplier_batch_number: form.supplier_batch_number.trim() || null,
     production_date: form.production_date || null,
     expiry_date: form.expiry_date,
     received_at: form.received_at || null,
     remark: form.remark.trim() || null,
-    package_weight: fullPackage ? normalizeWeight(form.package_weight) : null,
-    package_count: fullPackage ? form.package_count : null,
-    actual_weight: fullPackage ? null : normalizeWeight(form.actual_weight),
+    package_weight: normalizeWeight(form.package_weight),
+    package_count: form.package_count,
   }
 }
 
@@ -177,7 +153,7 @@ async function submit() {
 
   try {
     await ElMessageBox.confirm(
-      `原料：${selectedMaterial.value.code} / ${selectedMaterial.value.name}；批号：${form.lot_number.trim()}；入库总重量：${formatWeight(totalWeight.value)} kg。确认后将生成待取样批次。`,
+      `原料：${selectedMaterial.value.code} / ${selectedMaterial.value.name}；原料/包材批号：${form.lot_number.trim()}；包装：${formatWeight(form.package_weight)} kg/包 × ${form.package_count} 包；入库总重量：${formatWeight(totalWeight.value)} kg。确认后将生成待取样批次。`,
       '确认入库过账',
       { confirmButtonText: '确认过账', cancelButtonText: '返回检查', type: 'warning' },
     )
@@ -256,29 +232,15 @@ watch(
             :disabled="saving"
             @change="handleMaterialChange"
           >
-            <el-option v-for="material in activeMaterials" :key="material.id" :value="material.id" :label="`${material.code} / ${material.name}`">
-              <span>{{ material.code }} / {{ material.name }}</span>
-              <span class="option-type">{{ materialTypeLabel(material.material_type) }}</span>
-            </el-option>
+            <el-option v-for="material in activeMaterials" :key="material.id" :value="material.id" :label="`${material.code} / ${material.name}`" />
           </el-select>
         </el-form-item>
-        <el-form-item label="内部批号" prop="lot_number" required>
-          <el-input v-model="form.lot_number" maxlength="100" placeholder="同一原料下批号不可重复" :disabled="saving" />
+        <el-form-item label="原料/包材批号" prop="lot_number" required>
+          <el-input v-model="form.lot_number" maxlength="100" placeholder="填写 COA 对应批号" :disabled="saving" />
         </el-form-item>
-
-        <template v-if="selectedMaterial">
-          <div class="material-defaults form-grid__full">
-            <span>类型：{{ materialTypeLabel(selectedMaterial.material_type) }}</span>
-            <span>默认规格说明：{{ selectedMaterial.specification || '未设置' }}</span>
-            <span>默认供应商已带出，可按本批次实际情况修改</span>
-          </div>
-        </template>
 
         <el-form-item label="本批次供应商" prop="supplier" required>
           <el-input v-model="form.supplier" maxlength="128" placeholder="请输入实际来货供应商" :disabled="saving" />
-        </el-form-item>
-        <el-form-item label="供应商批号（选填）" prop="supplier_batch_number">
-          <el-input v-model="form.supplier_batch_number" maxlength="100" :disabled="saving" />
         </el-form-item>
         <el-form-item label="生产日期（选填）" prop="production_date">
           <el-date-picker
@@ -312,47 +274,33 @@ watch(
           />
         </el-form-item>
 
-        <template v-if="isFullPackage">
-          <el-form-item label="本批次包装规格（kg/包）" prop="package_weight" required>
-            <el-input-number
-              v-model="form.package_weight"
-              class="full-width-control"
-              :min="0.001"
-              :max="99999999999.999"
-              :precision="3"
-              :controls="false"
-              placeholder="以本批次实际规格为准"
-              :disabled="saving"
-            />
-          </el-form-item>
-          <el-form-item label="包装数量（包）" prop="package_count" required>
-            <el-input-number
-              v-model="form.package_count"
-              class="full-width-control"
-              :min="1"
-              :max="100000"
-              :precision="0"
-              :controls="false"
-              placeholder="请输入整数"
-              :disabled="saving"
-            />
-          </el-form-item>
-          <p class="form-help form-grid__full">原料默认规格已自动带出时可修改；本单所有包装使用这里填写的批次规格。</p>
-        </template>
-        <template v-else-if="selectedMaterial?.material_type === 'BULK'">
-          <el-form-item label="实际来货重量（kg）" prop="actual_weight" required class="form-grid__full">
-            <el-input-number
-              v-model="form.actual_weight"
-              class="full-width-control"
-              :min="0.001"
-              :max="99999999999.999"
-              :precision="3"
-              :controls="false"
-              placeholder="按实际称重或送货单录入"
-              :disabled="saving"
-            />
-          </el-form-item>
-        </template>
+        <el-form-item label="包装规格（kg/包）" prop="package_weight" required>
+          <el-input-number
+            v-model="form.package_weight"
+            class="full-width-control"
+            :min="0.001"
+            :max="99999999999.999"
+            :precision="3"
+            :controls="false"
+            placeholder="按本批次实际单包重量录入"
+            :disabled="saving"
+          />
+        </el-form-item>
+        <el-form-item label="包装数量（包）" prop="package_count" required>
+          <el-input-number
+            v-model="form.package_count"
+            class="full-width-control"
+            :min="1"
+            :max="100000"
+            :precision="0"
+            :controls="false"
+            placeholder="请输入整数包数"
+            :disabled="saving"
+          />
+        </el-form-item>
+        <p class="form-help form-grid__full">
+          实际领用始终按整个包装领取，入库总重量 = 包装规格 × 包装数量。
+        </p>
 
         <el-form-item label="备注（选填）" prop="remark" class="form-grid__full">
           <el-input v-model="form.remark" type="textarea" :rows="3" maxlength="500" show-word-limit :disabled="saving" />
@@ -386,12 +334,6 @@ watch(
 <style scoped>
 .full-width-control {
   width: 100%;
-}
-
-.option-type {
-  float: right;
-  color: var(--text-muted);
-  font-size: 12px;
 }
 
 .material-defaults {

@@ -18,7 +18,13 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
-from app.models.enums import LotStatus, MaterialType, PackageStatus
+from app.models.enums import (
+    LotStatus,
+    MaterialCategory,
+    MaterialType,
+    PackageStatus,
+    PackagingKind,
+)
 
 
 QUANTITY = Numeric(14, 3)
@@ -48,6 +54,30 @@ class Material(TimestampMixin, Base):
         ),
         nullable=False,
     )
+    material_category: Mapped[MaterialCategory] = mapped_column(
+        Enum(
+            MaterialCategory,
+            native_enum=False,
+            create_constraint=True,
+            validate_strings=True,
+            length=20,
+            name="material_category",
+        ),
+        default=MaterialCategory.RAW,
+        server_default=MaterialCategory.RAW.value,
+        nullable=False,
+    )
+    packaging_kind: Mapped[PackagingKind | None] = mapped_column(
+        Enum(
+            PackagingKind,
+            native_enum=False,
+            create_constraint=True,
+            validate_strings=True,
+            length=10,
+            name="packaging_kind",
+        ),
+        nullable=True,
+    )
     default_package_weight: Mapped[Decimal | None] = mapped_column(QUANTITY)
     specification: Mapped[str | None] = mapped_column(String(255))
     supplier: Mapped[str | None] = mapped_column(String(128))
@@ -64,7 +94,7 @@ class Material(TimestampMixin, Base):
 class InventoryLot(TimestampMixin, Base):
     __tablename__ = "inventory_lots"
     __table_args__ = (
-        UniqueConstraint("material_id", "lot_number", name="uq_inventory_lots_material_lot"),
+        Index("ix_inventory_lots_material_lot", "material_id", "lot_number"),
         CheckConstraint("package_weight > 0", name="package_weight_positive"),
         CheckConstraint("length(trim(lot_number)) > 0", name="lot_number_not_blank"),
         CheckConstraint(
@@ -84,6 +114,17 @@ class InventoryLot(TimestampMixin, Base):
     pending_order_no: Mapped[str | None] = mapped_column(String(64))
     lot_number: Mapped[str] = mapped_column(String(100), nullable=False)
     package_weight: Mapped[Decimal] = mapped_column(QUANTITY, nullable=False)
+    packaging_mode: Mapped[MaterialType] = mapped_column(
+        Enum(
+            MaterialType,
+            native_enum=False,
+            create_constraint=True,
+            validate_strings=True,
+            length=20,
+            name="packaging_mode",
+        ),
+        nullable=False,
+    )
     status: Mapped[LotStatus] = mapped_column(
         Enum(
             LotStatus,

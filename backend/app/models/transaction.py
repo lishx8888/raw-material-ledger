@@ -60,6 +60,10 @@ class InboundOrder(TimestampMixin, Base):
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
     operator_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    operator_employee_id: Mapped[int | None] = mapped_column(
+        ForeignKey("employees.id", ondelete="RESTRICT")
+    )
+    recorder_name: Mapped[str | None] = mapped_column(String(100))
     remark: Mapped[str | None] = mapped_column(String(500))
 
     lots: Mapped[list[InventoryLot]] = relationship(back_populates="inbound_order")
@@ -93,6 +97,10 @@ class SampleRecord(TimestampMixin, Base):
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
     operator_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    operator_employee_id: Mapped[int | None] = mapped_column(
+        ForeignKey("employees.id", ondelete="RESTRICT")
+    )
+    recorder_name: Mapped[str | None] = mapped_column(String(100))
     remark: Mapped[str | None] = mapped_column(String(500))
     pending_reentry: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false(), nullable=False
@@ -151,10 +159,13 @@ class IssueOrder(TimestampMixin, Base):
     returned_weight: Mapped[Decimal] = mapped_column(
         QUANTITY, default=Decimal("0.000"), server_default="0.000", nullable=False
     )
-    applicant_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    applicant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
     )
     applicant_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    applicant_employee_id: Mapped[int | None] = mapped_column(
+        ForeignKey("employees.id", ondelete="RESTRICT")
+    )
     issuer_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT")
     )
@@ -195,6 +206,9 @@ class ReturnOrder(TimestampMixin, Base):
         ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     return_weight: Mapped[Decimal] = mapped_column(QUANTITY, nullable=False)
+    weight_overridden: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
     returned_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), server_default=func.now(), nullable=False
     )
@@ -202,6 +216,10 @@ class ReturnOrder(TimestampMixin, Base):
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
     operator_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    operator_employee_id: Mapped[int | None] = mapped_column(
+        ForeignKey("employees.id", ondelete="RESTRICT")
+    )
+    recorder_name: Mapped[str | None] = mapped_column(String(100))
     remark: Mapped[str | None] = mapped_column(String(500))
 
     issue_order: Mapped[IssueOrder | None] = relationship(back_populates="return_orders")
@@ -220,6 +238,39 @@ class ReplayRun(Base):
         ForeignKey("materials.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     request_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), server_default=func.now(), nullable=False
+    )
+
+
+class BusinessEditLog(Base):
+    """单据更正审计：记录每次编辑的原因、变更前后取值与对应重放批次。"""
+
+    __tablename__ = "business_edit_logs"
+    __table_args__ = (
+        CheckConstraint("length(trim(request_id)) > 0", name="edit_request_id_not_blank"),
+        CheckConstraint("length(trim(reason)) > 0", name="edit_reason_not_blank"),
+        CheckConstraint("length(trim(entity_type)) > 0", name="edit_entity_type_not_blank"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    entity_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    entity_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    material_id: Mapped[int] = mapped_column(
+        ForeignKey("materials.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    operator_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    operator_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    before_data: Mapped[str | None] = mapped_column(Text)
+    after_data: Mapped[str | None] = mapped_column(Text)
+    replay_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("replay_runs.id", ondelete="RESTRICT"), index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), server_default=func.now(), nullable=False
     )
@@ -295,6 +346,10 @@ class InventoryTransaction(Base):
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
     operator_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    operator_employee_id: Mapped[int | None] = mapped_column(
+        ForeignKey("employees.id", ondelete="RESTRICT")
+    )
+    recorder_name: Mapped[str | None] = mapped_column(String(100))
     inbound_order_id: Mapped[int | None] = mapped_column(
         ForeignKey("inbound_orders.id", ondelete="RESTRICT")
     )

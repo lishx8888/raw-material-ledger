@@ -3,14 +3,15 @@ import { formatWeight } from '../utils/format'
 
 withDefaults(defineProps<{
   items: Array<{ label: string; value: string | null; tone?: 'primary' | 'warning' | 'danger' | 'neutral' }>
-}>(), { items: () => [] })
+  unit?: string
+}>(), { items: () => [], unit: 'kg' })
 </script>
 
 <template>
   <div class="weight-metrics">
     <div v-for="item in items" :key="item.label" :class="`weight-metric--${item.tone || 'neutral'}`">
       <span>{{ item.label }}</span>
-      <strong class="numeric">{{ formatWeight(item.value) }} <small>kg</small></strong>
+      <strong class="numeric">{{ formatWeight(item.value, unit) }} <small>{{ unit }}</small></strong>
     </div>
   </div>
 </template>

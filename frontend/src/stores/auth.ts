@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { fetchCurrentUser, loginRequest } from '../api/auth'
 import { TOKEN_STORAGE_KEY } from '../api/http'
-import type { AuthenticatedUser, Role } from '../types/api'
+import type { AuthenticatedUser, Permission, Role } from '../types/api'
 
 let restoreTask: Promise<void> | null = null
 
@@ -50,6 +50,12 @@ export const useAuthStore = defineStore('auth', {
     },
     hasRole(roles: Role[]): boolean {
       return this.user !== null && roles.includes(this.user.role)
+    },
+    hasPermission(permission: Permission): boolean {
+      return this.user !== null && (this.user.permissions || []).includes(permission)
+    },
+    hasAnyPermission(permissions: Permission[]): boolean {
+      return this.user !== null && permissions.some((item) => (this.user?.permissions || []).includes(item))
     },
     clearSession(): void {
       this.token = ''

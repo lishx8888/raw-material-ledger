@@ -1,8 +1,26 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import type { Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowDown, Menu, SwitchButton, User } from '@element-plus/icons-vue'
+import {
+  AlarmClock,
+  ArrowDown,
+  Box,
+  Document,
+  HomeFilled,
+  Menu,
+  OfficeBuilding,
+  RefreshLeft,
+  Search,
+  Setting,
+  ShoppingCart,
+  SwitchButton,
+  Upload,
+  User,
+} from '@element-plus/icons-vue'
 import SideNavigation from '../components/SideNavigation.vue'
+import { useIssueScope } from '../composables/useIssueScope'
+import { useSupplierCategory } from '../composables/useSupplierCategory'
 import { useAuthStore } from '../stores/auth'
 import { roleLabel } from '../utils/labels'
 
@@ -10,7 +28,30 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const mobileNavigationOpen = ref(false)
+const { scope: issueScope, setScope: setIssueScope, options: issueScopeOptions } = useIssueScope()
+const {
+  category: supplierCategory,
+  setCategory: setSupplierCategory,
+  options: supplierCategoryOptions,
+} = useSupplierCategory()
+const materialScopeRoutes = new Set(['inbounds', 'sampling', 'issues', 'returns', 'expiry', 'inventory'])
+const showIssueScope = computed(() => materialScopeRoutes.has(String(route.name || '')))
+const showSupplierScope = computed(() => route.name === 'suppliers')
 const pageTitle = computed(() => route.meta.title || '原料台账')
+const pageIcons: Record<string, Component> = {
+  dashboard: HomeFilled,
+  materials: Box,
+  suppliers: OfficeBuilding,
+  employees: User,
+  inbounds: Upload,
+  sampling: Search,
+  issues: ShoppingCart,
+  returns: RefreshLeft,
+  inventory: Document,
+  expiry: AlarmClock,
+  settings: Setting,
+}
+const pageIcon = computed(() => pageIcons[String(route.name || '')] || Document)
 
 async function logout() {
   auth.logout()
@@ -46,32 +87,60 @@ async function logout() {
             aria-label="打开主导航"
             @click="mobileNavigationOpen = true"
           />
-          <div>
-            <span class="topbar__eyebrow">原料管理 / 业务台账</span>
-            <strong>{{ pageTitle }}</strong>
+          <div class="topbar__title">
+            <el-icon class="topbar__title-icon"><component :is="pageIcon" /></el-icon>
+            <span class="topbar__eyebrow">{{ pageTitle }}</span>
           </div>
         </div>
 
-        <el-dropdown trigger="click" @command="logout">
-          <button class="user-menu-trigger" type="button" aria-label="打开当前用户菜单">
-            <span class="user-avatar" aria-hidden="true"><el-icon><User /></el-icon></span>
-            <span class="user-summary">
-              <strong>{{ auth.user?.full_name }}</strong>
-              <small>{{ roleLabel(auth.user?.role) }}</small>
-            </span>
-            <el-icon class="user-menu-arrow"><ArrowDown /></el-icon>
-          </button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item disabled>
-                {{ auth.user?.username }} · {{ roleLabel(auth.user?.role) }}
-              </el-dropdown-item>
-              <el-dropdown-item divided command="logout" :icon="SwitchButton">
-                退出登录
-              </el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+        <div class="topbar__actions">
+          <div v-if="showSupplierScope" class="topbar-type-switch" role="group" aria-label="供应商列表类别筛选">
+            <button
+              v-for="option in supplierCategoryOptions"
+              :key="option.value"
+              type="button"
+              class="topbar-type-button"
+              :class="{ 'is-active': supplierCategory === option.value }"
+              :aria-pressed="supplierCategory === option.value"
+              @click="setSupplierCategory(option.value)"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+          <div v-if="showIssueScope" class="topbar-type-switch" role="group" aria-label="物料类型">
+            <button
+              v-for="option in issueScopeOptions"
+              :key="option.value"
+              type="button"
+              class="topbar-type-button"
+              :class="{ 'is-active': issueScope === option.value }"
+              :aria-pressed="issueScope === option.value"
+              @click="setIssueScope(option.value)"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+          <el-dropdown trigger="click" @command="logout">
+            <button class="user-menu-trigger" type="button" aria-label="打开当前用户菜单">
+              <span class="user-avatar" aria-hidden="true"><el-icon><User /></el-icon></span>
+              <span class="user-summary">
+                <strong>{{ auth.user?.full_name }}</strong>
+                <small>{{ roleLabel(auth.user?.role) }}</small>
+              </span>
+              <el-icon class="user-menu-arrow"><ArrowDown /></el-icon>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item disabled>
+                  {{ auth.user?.username }} · {{ roleLabel(auth.user?.role) }}
+                </el-dropdown-item>
+                <el-dropdown-item divided command="logout" :icon="SwitchButton">
+                  退出登录
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
       </header>
 
       <main id="main-content" class="app-main" tabindex="-1">
@@ -83,7 +152,8 @@ async function logout() {
 
 <style scoped>
 .app-shell {
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
 }
 
 .desktop-sidebar {
@@ -95,14 +165,17 @@ async function logout() {
 }
 
 .app-workspace {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  min-height: 100vh;
+  height: 100vh;
   margin-left: 224px;
+  overflow: hidden;
 }
 
 .topbar {
-  position: sticky;
-  top: 0;
+  position: relative;
+  flex: 0 0 auto;
   z-index: var(--z-sticky);
   display: flex;
   align-items: center;
@@ -120,25 +193,78 @@ async function logout() {
   min-width: 0;
 }
 
-.topbar__context strong,
+.topbar__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.topbar__title-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 4px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary-dark);
+  font-size: 16px;
+}
+
 .topbar__eyebrow {
   display: block;
-}
-
-.topbar__context strong {
-  margin-top: 2px;
+  overflow: hidden;
   color: var(--text-strong);
-  font-size: 17px;
-}
-
-.topbar__eyebrow {
-  color: var(--text-muted);
-  font-size: 11px;
-  letter-spacing: 0.04em;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mobile-menu-button {
   display: none;
+}
+
+.topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-left: auto;
+}
+
+.topbar-type-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--surface-muted);
+}
+
+.topbar-type-button {
+  min-width: 78px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-regular);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.2;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.topbar-type-button:hover {
+  background: #fff;
+  color: var(--color-primary-dark);
+}
+
+.topbar-type-button.is-active {
+  background: var(--color-primary);
+  color: #fff;
+  font-weight: 650;
 }
 
 .user-menu-trigger {
@@ -191,11 +317,26 @@ async function logout() {
 }
 
 .app-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   min-width: 0;
-  padding: 24px;
+  min-height: 0;
+  padding: 16px 24px;
+  overflow: hidden;
 }
 
 @media (max-width: 960px) {
+  .topbar__actions {
+    gap: 8px;
+  }
+
+  .topbar-type-button {
+    min-width: 0;
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+
   .desktop-sidebar {
     display: none;
   }
@@ -214,7 +355,6 @@ async function logout() {
     padding: 8px 12px;
   }
 
-  .topbar__eyebrow,
   .user-summary small,
   .user-menu-arrow {
     display: none;

@@ -41,6 +41,64 @@ def test_full_package_sample_only_deducts_selected_package(
     assert body["sample"]["sample_weight"] == "0.060"
 
 
+def test_custom_sample_weight_and_sampled_records_list(
+    client, admin_headers, material_factory
+):
+    material = material_factory(code="CUSTOM-SAMPLE")
+    inbound = client.post(
+        "/api/inbounds",
+        json=make_inbound_payload(
+            material["id"],
+            "custom-sample-in",
+            "LOT-CUSTOM-SAMPLE",
+            package_weight="10.000",
+            package_count=1,
+        ),
+        headers=admin_headers,
+    )
+    assert inbound.status_code == 201, inbound.text
+    inbound_body = inbound.json()
+    package = inbound_body["packages"][0]
+    response = client.post(
+        f"/api/inbounds/{inbound_body['id']}/sample",
+        json={
+            "request_id": "custom-sample",
+            "package_id": package["id"],
+            "sample_weight": "0.500",
+            "remark": "自定义取样量",
+        },
+        headers=admin_headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["sample"]["sample_weight"] == "0.500"
+    packages = {item["id"]: item for item in body["packages"]}
+    assert packages[package["id"]]["current_weight"] == "9.500"
+    assert packages[package["id"]]["opened"] is True
+    summary = client.get(
+        "/api/stocks/summary",
+        params={"material_id": material["id"]},
+        headers=admin_headers,
+    ).json()[0]
+    assert summary["available_weight"] == "9.500"
+
+    records = client.get("/api/inbounds/samples", headers=admin_headers)
+    assert records.status_code == 200, records.text
+    row = next(
+        item for item in records.json() if item["id"] == body["sample"]["id"]
+    )
+    assert row["sample_weight"] == "0.500"
+    assert row["lot_number"] == "LOT-CUSTOM-SAMPLE"
+    assert row["material"]["code"] == "CUSTOM-SAMPLE"
+    assert row["inbound_order_id"] == inbound_body["id"]
+    assert row["inbound_order_no"] == inbound_body["order_no"]
+    assert row["package_no"] == 1
+    assert row["operator_name"]
+    assert row["remark"] == "自定义取样量"
+    assert row["pending_reentry"] is False
+
+
+
 def test_bulk_sample_and_request_id_retry_do_not_double_deduct(
     client, admin_headers, material_factory, db_session
 ):
@@ -174,10 +232,13 @@ def test_expired_and_insufficient_samples_roll_back(
     assert small_after["status"] == "PENDING_SAMPLE"
 
 
-def test_sample_weight_comes_from_system_config_not_request_body(
+def test_sample_weight_defaults_to_config_and_can_be_customized(
     client, admin_headers, material_factory, db_session
 ):
     material = material_factory(code="BULK-CONFIG", material_type="BULK")
+    db_session.add(SystemConfig(key="sample_weight_kg", value="0.020"))
+    db_session.commit()
+
     payload = make_inbound_payload(
         material["id"],
         "in-config",
@@ -187,24 +248,6 @@ def test_sample_weight_comes_from_system_config_not_request_body(
         package_count=None,
     )
     inbound = client.post("/api/inbounds", json=payload, headers=admin_headers).json()
-    db_session.add(SystemConfig(key="sample_weight_kg", value="0.020"))
-    db_session.commit()
-
-    overridden = client.post(
-        f"/api/inbounds/{inbound['id']}/sample",
-        json={
-            "request_id": "sample-config-override",
-            "package_id": inbound["packages"][0]["id"],
-            "sample_weight": "1.000",
-        },
-        headers=admin_headers,
-    )
-    assert overridden.status_code == 422
-    unchanged = client.get(
-        f"/api/inbounds/{inbound['id']}", headers=admin_headers
-    ).json()
-    assert unchanged["packages"][0]["current_weight"] == "8.000"
-
     sampled = client.post(
         f"/api/inbounds/{inbound['id']}/sample",
         json={
@@ -216,6 +259,30 @@ def test_sample_weight_comes_from_system_config_not_request_body(
     assert sampled.status_code == 200, sampled.text
     assert sampled.json()["sample"]["sample_weight"] == "0.020"
     assert sampled.json()["packages"][0]["current_weight"] == "7.980"
+
+    custom_payload = make_inbound_payload(
+        material["id"],
+        "in-config-custom",
+        "LOT-CONFIG-CUSTOM",
+        actual_weight="8.000",
+        package_weight=None,
+        package_count=None,
+    )
+    custom_inbound = client.post(
+        "/api/inbounds", json=custom_payload, headers=admin_headers
+    ).json()
+    customized = client.post(
+        f"/api/inbounds/{custom_inbound['id']}/sample",
+        json={
+            "request_id": "sample-config-custom",
+            "package_id": custom_inbound["packages"][0]["id"],
+            "sample_weight": "1.250",
+        },
+        headers=admin_headers,
+    )
+    assert customized.status_code == 200, customized.text
+    assert customized.json()["sample"]["sample_weight"] == "1.250"
+    assert customized.json()["packages"][0]["current_weight"] == "6.750"
 
 
 def test_exactly_sample_weight_package_is_rejected(

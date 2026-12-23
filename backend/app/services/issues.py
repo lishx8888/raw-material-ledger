@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.enums import IssueStatus, TransactionType
+from app.models.inventory import InventoryLot, InventoryPackage, Material
 from app.models.transaction import (
     InventoryTransaction,
     InventoryTransactionPackage,
@@ -23,11 +24,15 @@ from app.schemas.issue import (
 from app.services.inbounds import (
     MAX_QUANTITY,
     _normalize_received_at,
+    _normalize_returned_at,
     document_number,
     request_fingerprint,
 )
-from app.services.issue_selection import ZERO, build_issue_plan
+from app.services.issue_selection import ZERO, build_issue_plan, quantize
 from app.services.issue_serializers import serialize_issue, serialize_issue_preview
+from app.services.material_groups import group_materials_for
+from app.services.operators import resolve_operator
+from app.services.units import ensure_integer_quantity, is_packaging
 
 
 def issue_load_options():
@@ -39,8 +44,12 @@ def issue_load_options():
     )
     return (
         selectinload(IssueOrder.material),
-        issue_details.selectinload(InventoryTransactionPackage.package),
-        issue_details.selectinload(InventoryTransactionPackage.lot),
+        issue_details.selectinload(InventoryTransactionPackage.package)
+        .selectinload(InventoryPackage.lot)
+        .joinedload(InventoryLot.material),
+        issue_details.selectinload(InventoryTransactionPackage.lot).joinedload(
+            InventoryLot.material
+        ),
         selectinload(IssueOrder.return_orders).selectinload(ReturnOrder.lot),
         selectinload(IssueOrder.return_orders).selectinload(ReturnOrder.material),
         return_details.selectinload(InventoryTransaction.package_details).selectinload(
@@ -61,6 +70,9 @@ def get_issue(db: Session, issue_id: int) -> IssueResponse:
 
 
 def preview_issue(db: Session, payload: IssuePreviewCreate) -> IssuePreviewResponse:
+    material = db.get(Material, payload.material_id)
+    if material is not None:
+        ensure_integer_quantity(material, payload.requested_weight, "领用数量")
     if payload.issued_at is None:
         plan = build_issue_plan(db, payload.material_id, payload.requested_weight)
     else:
@@ -104,7 +116,7 @@ def _handle_issue_integrity_error(
 
 
 def create_issue(
-    db: Session, payload: IssueCreate, operator: User
+    db: Session, payload: IssueCreate, operator: User, *, commit: bool = True
 ) -> IssueResponse:
     fingerprint = _issue_fingerprint(payload)
     adjustments: list[dict] = []
@@ -121,11 +133,20 @@ def create_issue(
         from app.services.replay import lock_material, replay_material
 
         material = lock_material(db, payload.material_id)
-        if not material.is_active:
+        ensure_integer_quantity(material, payload.requested_weight, "领用数量")
+        members = group_materials_for(db, material)
+        if not any(item.is_active for item in members):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="停用原料不能领用"
             )
         issued_at = _normalize_received_at(payload.issued_at)
+        operator_snapshot = resolve_operator(
+            db,
+            operator,
+            payload.operator_employee_id,
+            payload.operator_name,
+            issued_at.date(),
+        )
         restored_return = None
         if payload.restore_return_id is not None:
             restored_return = db.scalar(
@@ -143,10 +164,10 @@ def create_issue(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="待补录退料单不存在或已恢复关联",
                 )
-            if restored_return.material_id != material.id:
+            if restored_return.material_id not in {item.id for item in members}:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="补录领用的原料必须与原退料单一致",
+                    detail="补录领用的原料名称必须与原退料单一致",
                 )
         snapshot = (
             json.loads(restored_return.issue_snapshot) if restored_return else {}
@@ -161,8 +182,9 @@ def create_issue(
             actual_weight=ZERO,
             expected_return_weight=ZERO,
             returned_weight=ZERO,
-            applicant_id=operator.id,
-            applicant_name=operator.full_name,
+            applicant_id=None if operator_snapshot.explicit else operator.id,
+            applicant_name=operator_snapshot.operator_name,
+            applicant_employee_id=operator_snapshot.operator_employee_id,
             issuer_id=operator.id,
             issuer_name=operator.full_name,
             issued_at=issued_at,
@@ -179,7 +201,10 @@ def create_issue(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="领取总重量超出允许范围"
             )
         adjustments = list(result.sample_adjustments)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except IntegrityError:
         db.rollback()
         return _handle_issue_integrity_error(db, payload, fingerprint)
@@ -228,6 +253,8 @@ def return_issue(
     issue_id: int,
     payload: ReturnCreate,
     operator: User,
+    *,
+    commit: bool = True,
 ) -> IssueResponse:
     fingerprint = _return_fingerprint(issue_id, payload)
     try:
@@ -249,7 +276,7 @@ def return_issue(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="领用单不存在")
         from app.services.replay import lock_material, replay_material
 
-        lock_material(db, issue.material_id)
+        material = lock_material(db, issue.material_id)
         existing_return = db.scalar(
             select(ReturnOrder)
             .where(ReturnOrder.issue_order_id == issue.id)
@@ -280,12 +307,30 @@ def return_issue(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail="已退重量超过应退重量"
             )
-        returned_at = _normalize_received_at(payload.returned_at)
-        if returned_at < issue.issued_at:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="退料时间不能早于领用时间",
-            )
+        if payload.return_weight is not None:
+            if not is_packaging(material):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="原料退料数量由系统计算，不可手改",
+                )
+            ensure_integer_quantity(material, payload.return_weight, "退料数量")
+            return_weight = quantize(payload.return_weight)
+            if return_weight > issue.expected_return_weight:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="退料数量不能高于理论退料数量",
+                )
+        else:
+            return_weight = issue.expected_return_weight
+        weight_overridden = return_weight != issue.expected_return_weight
+        returned_at = _normalize_returned_at(payload.returned_at, issue.issued_at)
+        operator_snapshot = resolve_operator(
+            db,
+            operator,
+            payload.operator_employee_id,
+            payload.operator_name,
+            returned_at.date(),
+        )
         issue_transaction = db.scalar(
             select(InventoryTransaction)
             .where(
@@ -308,16 +353,22 @@ def return_issue(
             issue_order_id=issue.id,
             material_id=issue.material_id,
             lot_id=last_detail.lot_id,
-            return_weight=issue.expected_return_weight,
+            return_weight=return_weight,
+            weight_overridden=weight_overridden,
             returned_at=returned_at,
-            operator_id=operator.id,
-            operator_name=operator.full_name,
+            operator_id=operator_snapshot.operator_id,
+            operator_name=operator_snapshot.operator_name,
+            operator_employee_id=operator_snapshot.operator_employee_id,
+            recorder_name=operator_snapshot.recorder_name,
             remark=payload.remark,
         )
         db.add(return_order)
         db.flush()
         replay_material(db, issue.material_id, payload.request_id)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except IntegrityError:
         db.rollback()
         return _handle_return_integrity_error(db, issue_id, payload, fingerprint)

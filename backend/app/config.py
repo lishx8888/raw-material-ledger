@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = ""
     admin_full_name: str = "系统管理员"
+    upload_dir: str = "uploads"
 
     @field_validator("app_timezone")
     @classmethod

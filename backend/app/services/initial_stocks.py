@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.models.enums import (
     InboundStatus,
     LotStatus,
+    MaterialType,
     PackageStatus,
     TransactionType,
 )
@@ -29,6 +30,8 @@ from app.services.inbounds import (
     request_fingerprint,
 )
 from app.services.issue_selection import ZERO, quantize
+from app.services.operators import resolve_operator
+from app.services.units import ensure_integer_quantity
 from app.services.serializers import serialize_inbound
 
 
@@ -98,6 +101,9 @@ def create_initial_stock(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT, detail="该原料批号已存在"
             )
+        ensure_integer_quantity(material, payload.package_weight, "包装规格")
+        for package in payload.packages:
+            ensure_integer_quantity(material, package.weight, "期初余量")
         total_weight = quantize(
             sum((package.weight for package in payload.packages), ZERO)
         )
@@ -107,6 +113,13 @@ def create_initial_stock(
             )
 
         initialized_at = _normalize_received_at(payload.received_at)
+        operator_snapshot = resolve_operator(
+            db,
+            operator,
+            payload.operator_employee_id,
+            payload.operator_name,
+            initialized_at.date(),
+        )
         expired = initialized_at.date() > payload.expiry_date
         remark = "期初初始化" + (f"；{payload.remark}" if payload.remark else "")
         order = InboundOrder(
@@ -115,19 +128,26 @@ def create_initial_stock(
             request_fingerprint=fingerprint,
             status=InboundStatus.COMPLETED,
             received_at=initialized_at,
-            operator_id=operator.id,
-            operator_name=operator.full_name,
+            operator_id=operator_snapshot.operator_id,
+            operator_name=operator_snapshot.operator_name,
+            operator_employee_id=operator_snapshot.operator_employee_id,
+            recorder_name=operator_snapshot.recorder_name,
             remark=remark,
+        )
+        packaging_mode = (
+            MaterialType.BULK
+            if len(payload.packages) == 1
+            else MaterialType.FULL_PACKAGE
         )
         lot = InventoryLot(
             material=material,
             inbound_order=order,
             lot_number=payload.lot_number,
             package_weight=payload.package_weight,
+            packaging_mode=packaging_mode,
             status=LotStatus.CLOSED if expired else LotStatus.ACTIVE,
             production_date=payload.production_date,
             expiry_date=payload.expiry_date,
-            supplier_batch_number=payload.supplier_batch_number,
             supplier=payload.supplier,
             remark=remark,
         )
@@ -155,13 +175,16 @@ def create_initial_stock(
             lot_id=lot.id,
             quantity=total_weight,
             occurred_at=initialized_at,
-            operator_id=operator.id,
-            operator_name=operator.full_name,
+            operator_id=operator_snapshot.operator_id,
+            operator_name=operator_snapshot.operator_name,
+            operator_employee_id=operator_snapshot.operator_employee_id,
+            recorder_name=operator_snapshot.recorder_name,
             inbound_order_id=order.id,
             remark=remark,
             event_data=json.dumps(
                 {
                     "initial": True,
+                    "packaging_mode": packaging_mode.value,
                     "packages": [
                         {
                             "package_id": package.id,

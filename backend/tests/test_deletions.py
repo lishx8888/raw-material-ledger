@@ -263,6 +263,142 @@ def test_return_deletion_reopens_issue_and_allows_corrected_return(
     assert corrected.json()["return_order"]["request_id"] == "dre-corrected-return"
 
 
+def test_inbound_deletion_lists_pending_sample_and_allows_admin_delete(
+    client, admin_headers, role_headers, material_factory, db_session
+):
+    material = material_factory(code="DELETE-PENDING-SAMPLE")
+    _, sampled, issue, returned = create_chain(
+        client, admin_headers, material["id"], "dpend"
+    )
+    sample = sampled["sample"]
+
+    deleted = client.delete(f"/api/inbounds/{sampled['id']}", headers=admin_headers)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["pending_sample_count"] == 1
+
+    pending = client.get(
+        "/api/inbounds/samples/pending-reentry", headers=admin_headers
+    )
+    assert pending.status_code == 200, pending.text
+    rows = pending.json()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["id"] == sampled["lot_id"]
+    assert row["pending_reentry"] is True
+    assert row["inbound_order_id"] is None
+    assert row["inbound_order_no"] is None
+    assert row["material"]["id"] == material["id"]
+    assert row["lot_number"] == sampled["lot_number"]
+    assert row["sample"]["id"] == sample["id"]
+    assert row["sample"]["pending_reentry"] is True
+    assert row["sample"]["request_id"] == sample["request_id"]
+
+    viewer = client.get(
+        "/api/inbounds/samples/pending-reentry", headers=role_headers["viewer"]
+    )
+    assert viewer.status_code == 200, viewer.text
+    assert len(viewer.json()) == 1
+
+    denied = client.delete(
+        f"/api/inbounds/samples/{sample['id']}", headers=role_headers["warehouse"]
+    )
+    assert denied.status_code == 403
+
+    removed = client.delete(
+        f"/api/inbounds/samples/{sample['id']}", headers=admin_headers
+    )
+    assert removed.status_code == 200, removed.text
+    assert db_session.get(SampleRecord, sample["id"]) is None
+    after = client.get(
+        "/api/inbounds/samples/pending-reentry", headers=admin_headers
+    )
+    assert after.status_code == 200
+    assert after.json() == []
+
+    suspended_issue = client.get(
+        f"/api/issues/{issue['id']}", headers=admin_headers
+    ).json()
+    assert suspended_issue["pending_reentry"] is True
+    suspended_returns = client.get(
+        "/api/returns", params={"pending_reentry": True}, headers=admin_headers
+    ).json()
+    assert [item["id"] for item in suspended_returns] == [
+        returned["return_order"]["id"]
+    ]
+
+
+def test_orphan_lot_listing_and_admin_delete_after_inbound_removal(
+    client, admin_headers, role_headers, material_factory, db_session
+):
+    from tests.test_inbounds import make_inbound_payload
+
+    material = material_factory(code="DELETE-ORPHAN-LOT")
+    inbound = client.post(
+        "/api/inbounds",
+        json=make_inbound_payload(
+            material["id"],
+            "del-orphan-lot",
+            "LOT-ORPHAN-624",
+            package_weight="50.000",
+            package_count=1,
+        ),
+        headers=admin_headers,
+    )
+    assert inbound.status_code == 201, inbound.text
+    inbound_body = inbound.json()
+    lot_id = inbound_body["lot_id"]
+    package_id = inbound_body["packages"][0]["id"]
+    sampled = client.post(
+        f"/api/inbounds/{inbound_body['id']}/sample",
+        json={
+            "request_id": "del-orphan-lot-sample",
+            "package_id": package_id,
+        },
+        headers=admin_headers,
+    )
+    assert sampled.status_code == 200, sampled.text
+    sample_id = sampled.json()["sample"]["id"]
+
+    active_blocked = client.delete(f"/api/lots/{lot_id}", headers=admin_headers)
+    assert active_blocked.status_code == 409
+    assert "入库管理" in active_blocked.json()["detail"]
+
+    removed_inbound = client.delete(
+        f"/api/inbounds/{inbound_body['id']}", headers=admin_headers
+    )
+    assert removed_inbound.status_code == 200, removed_inbound.text
+    lots = client.get(
+        "/api/stocks/lots",
+        params={"material_id": material["id"]},
+        headers=admin_headers,
+    ).json()
+    assert len(lots) == 1
+    assert lots[0]["id"] == lot_id
+    assert lots[0]["pending_reentry"] is True
+    assert lots[0]["pending_order_no"] == inbound_body["order_no"]
+
+    blocked_by_sample = client.delete(f"/api/lots/{lot_id}", headers=admin_headers)
+    assert blocked_by_sample.status_code == 409
+    assert "取样" in blocked_by_sample.json()["detail"]
+
+    denied = client.delete(f"/api/lots/{lot_id}", headers=role_headers["warehouse"])
+    assert denied.status_code == 403
+
+    removed_sample = client.delete(
+        f"/api/inbounds/samples/{sample_id}", headers=admin_headers
+    )
+    assert removed_sample.status_code == 200, removed_sample.text
+    db_session.expire_all()
+    assert db_session.get(InventoryLot, lot_id) is None
+    assert db_session.get(InventoryPackage, package_id) is None
+    assert client.get(
+        "/api/stocks/lots",
+        params={"material_id": material["id"]},
+        headers=admin_headers,
+    ).json() == []
+
+
+
 def test_all_deletion_endpoints_require_admin(
     client, admin_headers, role_headers, material_factory
 ):
@@ -280,3 +416,46 @@ def test_all_deletion_endpoints_require_admin(
         for headers in role_headers.values():
             response = client.delete(endpoint, headers=headers)
             assert response.status_code == 403, (endpoint, response.text)
+
+
+def test_deleting_unsampled_inbound_removes_unused_orphan_lot(
+    client, admin_headers, material_factory, db_session
+):
+    from tests.test_inbounds import make_inbound_payload
+
+    material = material_factory(code="DELETE-UNSAMPLED")
+    inbound = client.post(
+        "/api/inbounds",
+        json=make_inbound_payload(
+            material["id"],
+            "del-unsampled-in",
+            "LOT-UNSAMPLED",
+            package_weight="50.000",
+            package_count=3,
+        ),
+        headers=admin_headers,
+    )
+    assert inbound.status_code == 201, inbound.text
+    body = inbound.json()
+    lot_id = body["lot_id"]
+    package_ids = [item["id"] for item in body["packages"]]
+    assert len(package_ids) == 3
+
+    deleted = client.delete(f"/api/inbounds/{body['id']}", headers=admin_headers)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["pending_inbound_count"] == 0
+    assert deleted.json()["pending_sample_count"] == 0
+    db_session.expire_all()
+    assert db_session.get(InventoryLot, lot_id) is None
+    for package_id in package_ids:
+        assert db_session.get(InventoryPackage, package_id) is None
+    assert client.get(
+        "/api/stocks/lots",
+        params={"material_id": material["id"]},
+        headers=admin_headers,
+    ).json() == []
+    assert client.get(
+        "/api/stocks/packages",
+        params={"material_id": material["id"]},
+        headers=admin_headers,
+    ).json() == []

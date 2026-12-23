@@ -4,10 +4,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.operator_fields import OperatorPayloadFields
 from app.schemas.stock import StockLotResponse
 
 
-class LotExpireCreate(BaseModel):
+class LotExpireCreate(OperatorPayloadFields, BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request_id: str = Field(min_length=1, max_length=100)
