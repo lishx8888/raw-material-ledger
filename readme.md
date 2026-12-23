@@ -819,3 +819,72 @@ curl -f http://127.0.0.1:8080/api/health
 ```
 
 离线升级同样要先备份（`./scripts/backup.sh`），再导入为目标版本预先构建的全部镜像，最后使用 `./scripts/start.sh --no-build` 启动。不要用 `start.sh` 的在线构建代替已验证的离线镜像交付；backend 首次启动新版本时仍会执行镜像内携带的 Alembic 迁移。
+
+### 16.6 镜像部署与迁移到新服务器
+
+仓库根目录 `compose.yaml` 当前从 GHCR 拉取预构建镜像（`ghcr.io/lishx8888/raw-material-ledger-backend` 与 `-frontend`，均为 linux/amd64 与 linux/arm64 多架构），服务器端不再执行本地构建。推送 `main` 分支后由 GitHub Actions 自动构建并发布，服务器只需拉取。与 16.2 的描述存在以下差异，此场景以本节为准：
+
+| 项 | 镜像版部署 |
+|---|---|
+| 镜像来源 | GHCR，`docker compose pull` 获取；`latest` 标签不会自动更新，升级需显式 pull |
+| 数据目录 | 宿主机 `/opt/raw-material-ledger/postgres`（绑定挂载，非命名卷） |
+| 备份目录 | 宿主机 `/opt/raw-material-ledger/backups`（容器内仍为 `/backups`） |
+| 启动方式 | `docker compose pull && docker compose up -d`，或 `./scripts/start.sh --no-build` |
+
+升级与重启：
+
+```bash
+cd /opt/raw-material-ledger
+./scripts/backup.sh
+docker compose pull
+docker compose up -d
+docker compose ps
+curl -f http://127.0.0.1:8985/api/health
+```
+
+#### 迁移到另一台服务器
+
+容器本身无状态，迁移只需带走三样东西：`compose.yaml`、`.env`，以及一份数据库逻辑备份。整个 `/opt/raw-material-ledger` 目录不需要整体拷贝，PostgreSQL 数据目录也不能直接复制（见下方注意事项）。
+
+源服务器打包：
+
+```bash
+cd /opt/raw-material-ledger
+
+# 逻辑备份；也可执行 ./scripts/backup.sh 后在 /opt/raw-material-ledger/backups 取文件
+docker compose exec -T db pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc > ledger-$(date +%F).dump
+
+tar czf ledger-migrate.tgz compose.yaml .env ledger-*.dump
+```
+
+目标服务器恢复：
+
+```bash
+# 目标机需已安装 Docker Engine 与 Docker Compose v2
+mkdir -p /opt/raw-material-ledger
+scp ledger-migrate.tgz root@新服务器:/opt/raw-material-ledger/
+cd /opt/raw-material-ledger && tar xzf ledger-migrate.tgz && chmod 600 .env
+
+docker compose up -d db                       # 先只启动数据库，等待其健康
+cat ledger-*.dump | docker compose exec -T db pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists
+docker compose up -d                          # 再启动 backend 与 frontend
+docker compose ps
+```
+
+目标机拉取 GHCR 镜像困难时，可在源机导出镜像后离线搬运，避免重复下载：
+
+```bash
+# 源机
+docker save $(docker compose config --images) | gzip > images.tgz
+
+# 目标机
+gunzip -c images.tgz | docker load
+docker compose up -d
+```
+
+迁移注意事项：
+
+- 禁止直接复制 `postgres` 数据目录。PostgreSQL 数据目录跨大版本（如 16 到 17）或跨 CPU 架构均不兼容，运行中复制还会得到损坏快照；必须使用 `pg_dump` / `pg_restore`（或本项目的 `scripts/backup.sh` 与 `scripts/restore.sh`）。
+- 环境变量必须落在宿主机 `.env` 文件。仅填写在 Portainer 等面板的环境变量界面上时，这些配置保存在面板自身数据库内，迁移时最容易遗漏，表现为 `POSTGRES_USER`、`POSTGRES_PASSWORD` 等变量缺失导致部署失败。推荐统一使用 `.env` 配合 `docker compose` 命令行部署。
+- 目标机端口、`POSTGRES_*`、`JWT_SECRET_KEY`、`ADMIN_*` 若与源机不同，需在迁移后同步修改，其中 `DATABASE_URL` 由 Compose 依据 `POSTGRES_*` 自动拼接，无需手工填写。
+- 迁移完成后登录系统抽查原料、批次、库存余额、领退料单据与台账流水，并确认用户权限与迁移前一致；确认无误后再停用源服务器实例，避免两端同时写入。
