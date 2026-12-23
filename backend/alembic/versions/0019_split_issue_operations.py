@@ -34,10 +34,11 @@ def upgrade() -> None:
     for issue_type in ISSUE_TYPES:
         op.execute(
             f"""
-            INSERT OR IGNORE INTO employee_operations (employee_id, operation_type)
+            INSERT INTO employee_operations (employee_id, operation_type)
             SELECT employee_id, '{issue_type}'
             FROM employee_operations
             WHERE operation_type = 'ISSUE'
+            ON CONFLICT DO NOTHING
             """
         )
     op.execute("DELETE FROM employee_operations WHERE operation_type = 'ISSUE'")
@@ -55,10 +56,11 @@ def upgrade() -> None:
     for issue_type in ISSUE_TYPES:
         op.execute(
             f"""
-            INSERT OR IGNORE INTO operation_operator_defaults (operation_type, employee_id)
+            INSERT INTO operation_operator_defaults (operation_type, employee_id)
             SELECT '{issue_type}', employee_id
             FROM operation_operator_defaults
             WHERE operation_type = 'ISSUE' AND employee_id IS NOT NULL
+            ON CONFLICT DO NOTHING
             """
         )
     op.execute("DELETE FROM operation_operator_defaults WHERE operation_type = 'ISSUE'")
@@ -77,10 +79,11 @@ def downgrade() -> None:
         )
     op.execute(
         """
-        INSERT OR IGNORE INTO employee_operations (employee_id, operation_type)
+        INSERT INTO employee_operations (employee_id, operation_type)
         SELECT employee_id, 'ISSUE'
         FROM employee_operations
         WHERE operation_type IN ('ISSUE_RAW', 'ISSUE_INNER', 'ISSUE_OUTER')
+        ON CONFLICT DO NOTHING
         """
     )
     op.execute(
@@ -100,10 +103,11 @@ def downgrade() -> None:
         )
     op.execute(
         """
-        INSERT OR IGNORE INTO operation_operator_defaults (operation_type, employee_id)
+        INSERT INTO operation_operator_defaults (operation_type, employee_id)
         SELECT 'ISSUE', employee_id
         FROM operation_operator_defaults
         WHERE operation_type = 'ISSUE_RAW' AND employee_id IS NOT NULL
+        ON CONFLICT DO NOTHING
         """
     )
     op.execute(
