@@ -12,13 +12,13 @@ Docker Compose 部署见根目录 `compose.yaml` 与 `readme.md`，本文档与�
 后端 ──▶ PostgreSQL :5432（本机）
 ```
 
-| 路径 | 用途 |
-|---|---|
-| `/opt/raw-material-ledger` | 代码根目录（git clone） |
-| `/opt/raw-material-ledger/backend/.env` | 后端配置 |
-| `/opt/raw-material-ledger/backend/uploads` | 运行时上传文件，自动创建 |
-| `/opt/raw-material-ledger/frontend/dist` | 前端构建产物，nginx 根目录 |
-| `/var/backups/raw-material-ledger` | 数据库备份（本文档方案） |
+| 路径                                         | 用途                       |
+| -------------------------------------------- | -------------------------- |
+| `/opt/raw-material-ledger`                 | 代码根目录（git clone）    |
+| `/opt/raw-material-ledger/backend/.env`    | 后端配置                   |
+| `/opt/raw-material-ledger/backend/uploads` | 运行时上传文件，自动创建   |
+| `/opt/raw-material-ledger/frontend/dist`   | 前端构建产物，nginx 根目录 |
+| `/var/backups/raw-material-ledger`         | 数据库备份（本文档方案）   |
 
 ## 1. 安装系统依赖
 
@@ -258,12 +258,12 @@ chown postgres:postgres /var/backups/raw-material-ledger
 
 ## 8. 与 Docker 部署的差异说明
 
-| 项 | Docker Compose | 裸机（本文档） |
-|---|---|---|
-| 入口端口 | `APP_PORT`（默认 8080） | 80（nginx） |
-| 后端监听 | 容器内 0.0.0.0:8000 | 本机 127.0.0.1:8000 |
-| 数据落盘 | `/opt/raw-material-ledger/postgres` | PostgreSQL 数据目录（`/var/lib/postgresql/…`） |
-| 管理员创建 | 容器首启自动执行 | 手动执行 `python -m app.bootstrap` |
-| 备份 | 容器内置脚本 + `BACKUP_RETENTION_DAYS` | cron + `pg_dump`（见第 7 节） |
+| 项         | Docker Compose                           | 裸机（本文档）                                    |
+| ---------- | ---------------------------------------- | ------------------------------------------------- |
+| 入口端口   | `APP_PORT`（默认 8080）                | 80（nginx）                                       |
+| 后端监听   | 容器内 0.0.0.0:8000                      | 本机 127.0.0.1:8000                               |
+| 数据落盘   | `/opt/raw-material-ledger/postgres`    | PostgreSQL 数据目录（`/var/lib/postgresql/…`） |
+| 管理员创建 | 容器首启自动执行                         | 手动执行 `python -m app.bootstrap`              |
+| 备份       | 容器内置脚本 + `BACKUP_RETENTION_DAYS` | cron + `pg_dump`（见第 7 节）                   |
 
 两套方案共享同一套环境变量与数据库迁移，随时可以互相迁移（pg_dump / pg_restore 平移数据即可）。

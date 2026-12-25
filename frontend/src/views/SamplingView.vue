@@ -7,6 +7,7 @@ import { RefreshRight } from '@element-plus/icons-vue'
 import { updateConfig } from '../api/operations'
 import { deleteSample, fetchConfigs, fetchInboundDetail, fetchInbounds, fetchPendingSamples, fetchSampledRecords, sampleInbound } from '../api/resources'
 import AsyncState from '../components/AsyncState.vue'
+import BatchSampleDialog from '../components/BatchSampleDialog.vue'
 import OperatorSelect from '../components/OperatorSelect.vue'
 import { ISSUE_SCOPE_LABELS, useIssueScope } from '../composables/useIssueScope'
 import { useOperationOperator } from '../composables/useOperationOperator'
@@ -46,6 +47,8 @@ const pageError = ref('')
 const queueRefreshing = ref(false)
 const queueError = ref('')
 const selectedInboundId = ref<number | null>(null)
+const selectedSampleIds = ref<number[]>([])
+const batchSampleOpen = ref(false)
 const detail = ref<InboundDetail | null>(null)
 const detailLoading = ref(false)
 const detailError = ref('')
@@ -74,6 +77,15 @@ const { scope: materialScope, setScope: setMaterialScope } = useIssueScope()
 const scopeLabel = computed(() => ISSUE_SCOPE_LABELS[materialScope.value])
 const scopedQueue = computed(() =>
   queue.value.filter((item) => materialInScope(item.material, materialScope.value)),
+)
+const selectedSampleInbounds = computed(() =>
+  scopedQueue.value.filter((item) => selectedSampleIds.value.includes(item.id)),
+)
+const allSamplesSelected = computed(() =>
+  scopedQueue.value.length > 0 && selectedSampleInbounds.value.length === scopedQueue.value.length,
+)
+const someSamplesSelected = computed(() =>
+  selectedSampleInbounds.value.length > 0 && selectedSampleInbounds.value.length < scopedQueue.value.length,
 )
 const scopedPendingSamples = computed(() =>
   pendingSamples.value.filter((item) => materialInScope(item.material, materialScope.value)),
@@ -382,6 +394,30 @@ async function submitSample() {
   }
 }
 
+watch(scopedQueue, (list) => {
+  const allowed = new Set(list.map((item) => item.id))
+  selectedSampleIds.value = selectedSampleIds.value.filter((id) => allowed.has(id))
+})
+
+function toggleSelectAll(value: string | number | boolean) {
+  selectedSampleIds.value = value ? scopedQueue.value.map((item) => item.id) : []
+}
+
+function toggleSelectOne(id: number, value: string | number | boolean) {
+  if (value) {
+    if (!selectedSampleIds.value.includes(id)) {
+      selectedSampleIds.value = [...selectedSampleIds.value, id]
+    }
+  } else {
+    selectedSampleIds.value = selectedSampleIds.value.filter((item) => item !== id)
+  }
+}
+
+async function handleBatchSampled() {
+  selectedSampleIds.value = []
+  await loadPage()
+}
+
 onMounted(loadPage)
 </script>
 
@@ -472,15 +508,28 @@ onMounted(loadPage)
             <div class="workspace-panel__header">
               <div>
                 <h2>待取样单</h2>
-                <span class="workspace-panel__sub">{{ scopedQueue.length }} 单待处理</span>
+                <span class="workspace-panel__sub">{{ scopedQueue.length }} 单待处理<template v-if="selectedSampleInbounds.length"> · 已选 {{ selectedSampleInbounds.length }}</template></span>
               </div>
-              <el-button text :icon="RefreshRight" :loading="queueRefreshing" aria-label="刷新待取样列表" @click="refreshQueue" />
+              <div class="queue-header-actions">
+                <el-button v-if="canOperate" text type="primary" :disabled="!selectedSampleInbounds.length" @click="batchSampleOpen = true">批量取样{{ selectedSampleInbounds.length ? '（' + selectedSampleInbounds.length + '）' : '' }}</el-button>
+                <el-button text :icon="RefreshRight" :loading="queueRefreshing" aria-label="刷新待取样列表" @click="refreshQueue" />
+              </div>
             </div>
 
             <div class="queue-body">
               <div v-if="scopedQueue.length" class="queue-list">
-                <div class="queue-columns" aria-hidden="true">
-                  <span>名称</span><span>批号</span><span>数量</span>
+                <div class="queue-columns">
+                  <el-checkbox
+                    :model-value="allSamplesSelected"
+                    :indeterminate="someSamplesSelected"
+                    :disabled="!canOperate || !scopedQueue.length"
+                    size="small"
+                    aria-label="全选当前类型待取样单"
+                    @change="toggleSelectAll"
+                  />
+                  <span>名称</span>
+                  <span class="queue-col-lot">批号</span>
+                  <span class="queue-col-qty">数量</span>
                 </div>
                 <el-tooltip
                   v-for="item in scopedQueue"
@@ -501,16 +550,28 @@ onMounted(loadPage)
                       <div><span>入库时间：</span>{{ formatDateTime(item.received_at) }}</div>
                     </div>
                   </template>
-                  <button
-                    type="button"
+                  <div
+                    role="button"
+                    tabindex="0"
                     class="queue-row"
                     :class="{ 'is-selected': selectedInboundId === item.id && !completed }"
                     @click="selectInbound(item)"
+                    @keydown.enter.prevent="selectInbound(item)"
+                    @keydown.space.prevent="selectInbound(item)"
                   >
+                    <el-checkbox
+                      v-if="canOperate"
+                      :model-value="selectedSampleIds.includes(item.id)"
+                      size="small"
+                      :aria-label="'选择 ' + item.material.name + ' ' + item.lot_number"
+                      @click.stop
+                      @change="toggleSelectOne(item.id, $event)"
+                    />
+                    <span v-else class="queue-check-placeholder" aria-hidden="true" />
                     <span class="queue-item__name">{{ item.material.name }}</span>
                     <span class="queue-item__lot numeric">{{ item.lot_number }}</span>
                     <span class="queue-item__qty numeric">{{ formatWeight(item.total_weight, materialUnit(item.material)) }} {{ materialUnit(item.material) }}</span>
-                  </button>
+                  </div>
                 </el-tooltip>
               </div>
               <el-empty v-else :image-size="44" :description="`当前类型（${scopeLabel}）暂无待取样入库单`">
@@ -717,6 +778,12 @@ onMounted(loadPage)
         </el-button>
       </template>
     </el-dialog>
+    <BatchSampleDialog
+      v-model="batchSampleOpen"
+      :inbounds="selectedSampleInbounds"
+      :default-sample-weight="defaultSampleWeight"
+      @saved="handleBatchSampled"
+    />
   </div>
 </template>
 
@@ -757,10 +824,21 @@ onMounted(loadPage)
   padding: 8px 0;
 }
 
+.queue-header-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+}
+
+.queue-header-actions .el-button + .el-button {
+  margin-left: 0;
+}
+
 .queue-columns,
 .queue-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 112px 94px;
+  grid-template-columns: 18px minmax(0, 1fr) 112px 94px;
   align-items: center;
   gap: 8px;
   width: 100%;
@@ -774,9 +852,13 @@ onMounted(loadPage)
   font-size: 11px;
 }
 
-.queue-columns span:nth-child(2),
-.queue-columns span:nth-child(3) {
+.queue-columns .queue-col-lot,
+.queue-columns .queue-col-qty {
   text-align: right;
+}
+
+.queue-check-placeholder {
+  width: 18px;
 }
 
 .queue-row {

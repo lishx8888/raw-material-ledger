@@ -1,6 +1,8 @@
 import type { AxiosResponse } from 'axios'
 import { http } from './http'
 import type {
+  BatchSampleCreate,
+  BatchSampleResponse,
   DashboardData,
   DeletionResult,
   EffectiveOperationDefault,
@@ -173,6 +175,11 @@ export async function createInbound(payload: InboundCreate): Promise<InboundDeta
 
 export async function sampleInbound(id: number, payload: SampleCreate): Promise<InboundDetail> {
   const response = await http.post<InboundDetail>(`/api/inbounds/${id}/sample`, payload)
+  return response.data
+}
+
+export async function batchSampleInbounds(payload: BatchSampleCreate): Promise<BatchSampleResponse> {
+  const response = await http.post<BatchSampleResponse>('/api/inbounds/samples/batch', payload, { timeout: 120000 })
   return response.data
 }
 

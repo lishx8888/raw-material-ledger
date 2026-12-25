@@ -672,7 +672,7 @@ export interface InitialStockCreate extends OperatorPayload {
   packages: InitialStockPackage[]
 }
 
-export type BulkImportOperation = 'inbound' | 'issue'
+export type BulkImportOperation = 'inbound' | 'issue' | 'material' | 'supplier' | 'employee'
 export type BulkImportRowStatus = 'valid' | 'error' | 'unchecked'
 
 export interface BulkImportRowPreview {
@@ -730,6 +730,33 @@ export interface BatchReturnItemResult {
 export interface BatchReturnResponse {
   total_rows: number
   rows: BatchReturnItemResult[]
+}
+
+export interface BatchSampleItemPayload {
+  inbound_id: number
+  request_id: string
+  package_id: number
+  sample_weight?: string | null
+  sampled_at?: string | null
+}
+
+export interface BatchSampleCreate extends OperatorPayload {
+  batch_id: string
+  items: BatchSampleItemPayload[]
+  remark?: string | null
+}
+
+export interface BatchSampleItemResult {
+  inbound_id: number
+  inbound_order_no: string
+  lot_number: string
+  material_name: string
+  existing: boolean
+}
+
+export interface BatchSampleResponse {
+  total_rows: number
+  rows: BatchSampleItemResult[]
 }
 
 export interface IssuePickingRow {
