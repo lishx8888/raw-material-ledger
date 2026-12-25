@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { RefreshRight, Search, Setting, Upload } from '@element-plus/icons-vue'
+import { RefreshRight, Search, Setting } from '@element-plus/icons-vue'
 import { deleteEmployee, fetchEmployees } from '../api/resources'
 import AsyncState from '../components/AsyncState.vue'
-import BulkImportDialog from '../components/BulkImportDialog.vue'
 import EmployeeCreatePanel from '../components/EmployeeCreatePanel.vue'
 import EmployeeEditDialog from '../components/EmployeeEditDialog.vue'
 import OperationDefaultsDialog from '../components/OperationDefaultsDialog.vue'
@@ -30,7 +29,6 @@ const createPanelRef = ref<InstanceType<typeof EmployeeCreatePanel> | null>(null
 const editDialogOpen = ref(false)
 const editingEmployee = ref<Employee | null>(null)
 const defaultsOpen = ref(false)
-const bulkImportOpen = ref(false)
 const deletingId = ref<number | null>(null)
 const canManage = computed(() => auth.hasPermission('master.manage'))
 const filteredEmployees = computed(() =>
@@ -118,9 +116,8 @@ onMounted(load)
         <p>左侧录入员工姓名、工号、职位/岗位、在职时间与负责操作（原料领料、内包材领料、外包材领料可分别设置负责人）；右侧查看员工档案、在职状态与负责操作。员工不必拥有登录账号（可在系统设置的用户管理中关联账号）；业务录入时登录账号关联且负责当前操作的员工最优先，其次取默认设置人员或入职最早的负责员工，无在职负责人时默认管理员，也可改选其他员工或直接填写外来人员。</p>
       </div>
       <div class="page-heading__actions">
-        <el-button v-if="canManage" :icon="Upload" @click="bulkImportOpen = true">批量导入</el-button>
         <el-button v-if="canManage" type="primary" :icon="Setting" @click="defaultsOpen = true">默认操作人员设置</el-button>
-        <span v-if="!canManage" class="permission-note">当前角色仅可查看员工资料</span>
+        <span v-else class="permission-note">当前角色仅可查看员工资料</span>
       </div>
     </div>
 
@@ -244,7 +241,6 @@ onMounted(load)
 
     <EmployeeEditDialog v-model="editDialogOpen" :employee="editingEmployee" @saved="load" />
     <OperationDefaultsDialog v-model="defaultsOpen" />
-    <BulkImportDialog v-model="bulkImportOpen" operation="employee" @imported="load" />
   </div>
 </template>
 

@@ -17,34 +17,23 @@ from app.services.bulk_imports import (
     commit_bulk_import,
     preview_bulk_import,
 )
-from app.services.data_imports import (
-    DATA_OPERATION_LABELS,
-    build_data_import_template,
-    commit_data_import,
-    preview_data_import,
-)
 
 
 router = APIRouter(prefix="/api/bulk-imports", tags=["批量导入"])
 
 
-OPERATION_PERMISSIONS = {
-    "inbound": Permission.INBOUND_CREATE,
-    "issue": Permission.ISSUE_CREATE,
-    "material": Permission.MASTER_MANAGE,
-    "supplier": Permission.MASTER_MANAGE,
-    "employee": Permission.MASTER_MANAGE,
-}
-
-
 def _ensure_operation(operation: str, user: CurrentUser) -> str:
     code = operation.strip().lower()
-    if code not in OPERATION_PERMISSIONS:
+    if code not in OPERATION_LABELS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="不支持的批量导入操作，仅支持 inbound、issue、material、supplier 或 employee",
+            detail="不支持的批量导入操作，仅支持 inbound 或 issue",
         )
-    permission = OPERATION_PERMISSIONS[code]
+    permission = (
+        Permission.INBOUND_CREATE
+        if code == "inbound"
+        else Permission.ISSUE_CREATE
+    )
     if not user_has_permission(user, permission):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -81,10 +70,7 @@ def download_import_template(
 ) -> Response:
     code = _ensure_operation(operation, current_user)
     try:
-        if code in OPERATION_LABELS:
-            content, filename = build_import_template(code)
-        else:
-            content, filename = build_data_import_template(code)
+        content, filename = build_import_template(code)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
@@ -114,10 +100,7 @@ def preview_import(
     code = _ensure_operation(operation, current_user)
     filename, content = _read_upload(file)
     try:
-        if code in OPERATION_LABELS:
-            result = preview_bulk_import(db, code, filename, content, current_user)
-        else:
-            result = preview_data_import(db, code, filename, content, current_user)
+        result = preview_bulk_import(db, code, filename, content, current_user)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
@@ -136,14 +119,9 @@ def commit_import(
     code = _ensure_operation(operation, current_user)
     filename, content = _read_upload(file)
     try:
-        if code in OPERATION_LABELS:
-            result = commit_bulk_import(
-                db, code, filename, content, batch_id, current_user
-            )
-        else:
-            result = commit_data_import(
-                db, code, filename, content, batch_id, current_user
-            )
+        result = commit_bulk_import(
+            db, code, filename, content, batch_id, current_user
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)

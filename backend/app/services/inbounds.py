@@ -525,8 +525,6 @@ def sample_inbound(
     inbound_id: int,
     payload: SampleCreate,
     operator: User,
-    *,
-    commit: bool = True,
 ) -> InboundDetailResponse:
     fingerprint = _sample_fingerprint(inbound_id, payload)
     try:
@@ -679,10 +677,7 @@ def sample_inbound(
         from app.services.replay import replay_material
 
         replay_material(db, material.id, payload.request_id)
-        if commit:
-            db.commit()
-        else:
-            db.flush()
+        db.commit()
     except IntegrityError:
         db.rollback()
         return _handle_sample_integrity_error(db, inbound_id, payload, fingerprint)

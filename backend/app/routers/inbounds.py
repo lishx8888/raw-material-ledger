@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 from sqlalchemy import select
 
 from app.dependencies import DBSession, InboundCreateUser, InboundDeleteUser, InboundEditUser, SampleCreateUser, SampleDeleteUser, SampleEditUser, ViewUser
@@ -17,9 +17,7 @@ from app.schemas.inventory import (
     SampleRecordListItem,
     SampleUpdate,
 )
-from app.schemas.batch_sampling import BatchSampleCreate, BatchSampleResponse
 from app.schemas.operations import DeletionResponse
-from app.services.batch_sampling import batch_sample_inbounds
 from app.services.deletions import delete_inbound, delete_sample
 from app.services.edits import update_inbound, update_sample
 from app.services.inbounds import (
@@ -82,21 +80,6 @@ def list_pending_reentry_samples(
     _current_user: ViewUser, db: DBSession
 ) -> list[LotDetailResponse]:
     return list_pending_samples(db)
-
-
-@router.post("/samples/batch", response_model=BatchSampleResponse)
-def post_batch_sample(
-    payload: BatchSampleCreate,
-    operator: SampleCreateUser,
-    db: DBSession,
-) -> BatchSampleResponse:
-    try:
-        result = batch_sample_inbounds(db, payload, operator)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
-        ) from None
-    return BatchSampleResponse(**result)
 
 
 @router.delete("/samples/{sample_id}", response_model=DeletionResponse)

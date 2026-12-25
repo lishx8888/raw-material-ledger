@@ -33,26 +33,7 @@ const visible = computed({
   get: () => props.modelValue,
   set: (value: boolean) => emit('update:modelValue', value),
 })
-const OPERATION_LABELS: Record<BulkImportOperation, string> = {
-  inbound: '入库',
-  issue: '领用',
-  material: '原料资料',
-  supplier: '供应商',
-  employee: '员工',
-}
-const operationLabel = computed(() => OPERATION_LABELS[props.operation])
-const subjectLabel = computed(() => {
-  if (props.operation === 'supplier') return '供应商'
-  if (props.operation === 'employee') return '员工'
-  return '物料'
-})
-const showOperatorColumn = computed(() => ['inbound', 'issue'].includes(props.operation))
-const importHint = computed(() => {
-  if (props.operation === 'inbound' || props.operation === 'issue') {
-    return '支持 .xlsx / .csv，最大 5MB，单次最多 200 行；模板不区分物料类型，按物料资料自动识别'
-  }
-  return '支持 .xlsx / .csv，最大 5MB，单次最多 200 行；请使用下载模板填写，重复编码/名称/工号会逐行提示'
-})
+const operationLabel = computed(() => (props.operation === 'inbound' ? '入库' : '领用'))
 const canCommit = computed(() => Boolean(preview.value?.can_commit) && !previewing.value && !committing.value)
 const resultSummary = computed(() => {
   const rows = commitResult.value?.rows || []
@@ -255,22 +236,6 @@ async function exportPicking() {
   }
 }
 
-function rowSubjectPrimary(row: BulkImportRowPreview): string {
-  const data = row.data || {}
-  if (['material', 'supplier', 'employee'].includes(props.operation)) {
-    return String(data.name || '—')
-  }
-  return String(data.material_name || '—')
-}
-
-function rowSubjectSecondary(row: BulkImportRowPreview): string {
-  const data = row.data || {}
-  if (props.operation === 'material') return String(data.code || '')
-  if (props.operation === 'supplier') return String(data.category_label || '')
-  if (props.operation === 'employee') return String(data.employee_no || '')
-  return String(data.material_code || '')
-}
-
 function rowDetail(row: BulkImportRowPreview): string {
   const data = row.data || {}
   if (Object.keys(data).length === 0) return '—'
@@ -283,44 +248,13 @@ function rowDetail(row: BulkImportRowPreview): string {
       '入库时间 ' + (data.received_at || '—'),
     ].join(' · ')
   }
-  if (props.operation === 'issue') {
-    const lines = [
-      '需求 ' + (data.requested_weight || '—'),
-      '领用时间 ' + (data.issued_at || '—'),
-    ]
-    if (data.actual_weight) lines.push('预计领取 ' + String(data.actual_weight) + ' kg')
-    if (data.expected_return_weight) lines.push('应退 ' + String(data.expected_return_weight) + ' kg')
-    return lines.join(' · ')
-  }
-  if (props.operation === 'material') {
-    return [
-      '编码 ' + (data.code || '—'),
-      '类别 ' + (data.category_label || '—'),
-      data.packaging_kind_label ? '包材分类 ' + data.packaging_kind_label : '',
-      '单位 ' + (data.unit || '—'),
-      data.supplier ? '默认供应商 ' + data.supplier : '',
-      '状态 ' + (data.status_label || '—'),
-    ].filter(Boolean).join(' · ')
-  }
-  if (props.operation === 'supplier') {
-    return [
-      '类别 ' + (data.category_label || '—'),
-      data.address ? '地址 ' + data.address : '',
-      data.contact ? '联系方式 ' + data.contact : '',
-      data.remark ? '备注 ' + data.remark : '',
-      '状态 ' + (data.status_label || '—'),
-    ].filter(Boolean).join(' · ')
-  }
-  if (props.operation === 'employee') {
-    return [
-      data.employee_no ? '工号 ' + data.employee_no : '',
-      data.position ? '职位 ' + data.position : '',
-      '入职 ' + (data.hire_date || '—'),
-      data.leave_date ? '离职 ' + data.leave_date : '',
-      '负责操作 ' + (data.operations_label || '未设置'),
-    ].filter(Boolean).join(' · ')
-  }
-  return '—'
+  const lines = [
+    '需求 ' + (data.requested_weight || '—'),
+    '领用时间 ' + (data.issued_at || '—'),
+  ]
+  if (data.actual_weight) lines.push('预计领取 ' + String(data.actual_weight) + ' kg')
+  if (data.expected_return_weight) lines.push('应退 ' + String(data.expected_return_weight) + ' kg')
+  return lines.join(' · ')
 }
 
 function statusLabel(status: BulkImportRowPreview['status']): string {
@@ -368,7 +302,7 @@ watch(
       />
       <el-button :icon="Upload" :disabled="previewing || committing" @click="chooseFile">{{ selectedFile ? '重新选择表格' : '上传表格并校验' }}</el-button>
       <span v-if="selectedFile" class="bulk-file-name" :title="selectedFile.name">{{ selectedFile.name }}</span>
-      <span v-else class="panel-hint">{{ importHint }}</span>
+      <span v-else class="panel-hint">支持 .xlsx / .csv，最大 5MB，单次最多 200 行；模板不区分物料类型，按物料资料自动识别</span>
     </div>
 
     <el-alert v-if="previewError" class="dialog-error" type="error" :title="previewError" show-icon :closable="false" />
@@ -404,10 +338,10 @@ watch(
     <div v-else-if="preview" class="bulk-table-wrap">
       <el-table :data="preview.rows" size="small" border stripe max-height="360">
         <el-table-column label="行号" prop="row_number" width="58" align="center" />
-        <el-table-column :label="subjectLabel" min-width="150" show-overflow-tooltip>
+        <el-table-column label="物料" min-width="150" show-overflow-tooltip>
           <template #default="{ row }">
-            <span class="cell-primary">{{ rowSubjectPrimary(row) }}</span>
-            <span v-if="rowSubjectSecondary(row)" class="cell-secondary">{{ rowSubjectSecondary(row) }}</span>
+            <span class="cell-primary">{{ row.data.material_name || '—' }}</span>
+            <span v-if="row.data.material_code" class="cell-secondary">{{ row.data.material_code }}</span>
           </template>
         </el-table-column>
         <el-table-column label="内容" min-width="270">
@@ -415,7 +349,7 @@ watch(
             <span class="bulk-row-detail">{{ rowDetail(row) }}</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="showOperatorColumn" label="操作人" width="86" show-overflow-tooltip>
+        <el-table-column label="操作人" width="86" show-overflow-tooltip>
           <template #default="{ row }">{{ row.data.operator_name || '—' }}</template>
         </el-table-column>
         <el-table-column label="校验结果" min-width="220">

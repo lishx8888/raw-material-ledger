@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Download, RefreshRight, Search, Upload } from '@element-plus/icons-vue'
+import { Download, RefreshRight, Search } from '@element-plus/icons-vue'
 import { deleteSupplier, exportSuppliers, fetchSupplierLicense, fetchSuppliers } from '../api/resources'
 import AsyncState from '../components/AsyncState.vue'
-import BulkImportDialog from '../components/BulkImportDialog.vue'
 import SupplierCreatePanel from '../components/SupplierCreatePanel.vue'
 import SupplierEditDialog from '../components/SupplierEditDialog.vue'
 import { useSupplierCategory } from '../composables/useSupplierCategory'
@@ -27,7 +26,6 @@ const createPanelRef = ref<InstanceType<typeof SupplierCreatePanel> | null>(null
 const editDialogOpen = ref(false)
 const editingSupplier = ref<Supplier | null>(null)
 const deletingId = ref<number | null>(null)
-const bulkImportOpen = ref(false)
 const viewingLicenseId = ref<number | null>(null)
 const canManage = computed(() => auth.hasPermission('master.manage'))
 const hasFilters = computed(() => Boolean(keyword.value.trim() || activeFilter.value))
@@ -169,7 +167,6 @@ onMounted(load)
         <p>左侧维护供应商名称、地址、联系方式、营业执照附件、备注与启停状态，新建类别独立选择；顶部“全部 / 原料 / 包材”仅筛选右侧列表。业务页按物料类别筛选对应启用供应商，同时保留手动输入和后期更正能力。</p>
       </div>
       <div class="page-heading__actions">
-        <el-button v-if="canManage" :icon="Upload" @click="bulkImportOpen = true">批量导入</el-button>
         <span v-if="!canManage" class="permission-note">当前角色仅可查看</span>
       </div>
     </div>
@@ -316,7 +313,6 @@ onMounted(load)
     </div>
 
     <SupplierEditDialog v-model="editDialogOpen" :supplier="editingSupplier" @saved="load" />
-    <BulkImportDialog v-model="bulkImportOpen" operation="supplier" @imported="load" />
   </div>
 </template>
 

@@ -201,11 +201,9 @@ Authorization: Bearer <access_token>
 
 | 方法与路径 | 用途 | 权限 |
 | --- | --- | --- |
-| GET /api/bulk-imports/templates/{operation} | 下载标准模板 xlsx；operation 为 inbound、issue、material、supplier、employee | 对应 create / master.manage 权限（见下） |
-| POST /api/bulk-imports/{operation}/preview | 上传 .xlsx/.csv 预览校验与试算（不落库） | 同上 |
-| POST /api/bulk-imports/{operation}/commit | 上传文件 + batch_id 确认整批入账 | 同上 |
-
-批量导入 operation 与权限对应：inbound → inbound.create，issue → issue.create，material / supplier / employee → master.manage。单次最多 200 行、文件最大 5MB；批量导入为整批事务，任一行失败全部回滚。取样不使用批量导入，而是在取样管理页多选待取样单后调用 POST /api/inbounds/samples/batch。
+| GET /api/bulk-imports/templates/{operation} | 下载标准模板 xlsx；operation 为 inbound 或 issue | inbound.create 或 issue.create |
+| POST /api/bulk-imports/{operation}/preview | 上传 .xlsx/.csv 预览校验与试算（不落库） | inbound.create 或 issue.create |
+| POST /api/bulk-imports/{operation}/commit | 上传文件 + batch_id 确认整批入账 | inbound.create 或 issue.create |
 
 ### 5.3 主数据与系统管理
 
@@ -249,7 +247,6 @@ Authorization: Bearer <access_token>
 | GET /api/inbounds/samples | 查询已取样记录 | view |
 | GET /api/inbounds/samples/pending-reentry | 查询待补录取样记录 | view |
 | POST /api/inbounds/{inbound_id}/sample | 登记取样（package_id、sample_weight、sampled_at 等） | sample.create |
-| POST /api/inbounds/samples/batch | 批量取样（整批事务，items 最多 200 项） | sample.create |
 | PATCH /api/inbounds/samples/{sample_id} | 更正取样 | sample.edit |
 | DELETE /api/inbounds/samples/{sample_id} | 删除取样记录 | sample.delete |
 | GET /api/lots | 查询批次 | view |
@@ -600,7 +597,7 @@ POST /api/inbounds
 
 说明：原料新入库单通常为 PENDING_SAMPLE（待取样），完成取样后才可领用；包材取样为无损确认（不扣包装余量、不生成 SAMPLE 流水）。入库同时支持包装规格 + 包装数量或包装形态 + 实际重量两种口径（具体字段以 OpenAPI 为准）。
 
-- 取样（需 sample.create，支持单笔或批量）：
+- 取样（需 sample.create）：
 
 ~~~bash
 POST /api/inbounds/{inbound_id}/sample
@@ -609,23 +606,6 @@ POST /api/inbounds/{inbound_id}/sample
   "package_id": 301,
   "sample_weight": "0.060",
   "sampled_at": "2026-12-23T09:10:00+08:00"
-}
-
-# 批量取样：待取样单多选后一次提交，整批事务，任一行失败全部回滚
-POST /api/inbounds/samples/batch
-{
-  "batch_id": "SAMPLE-BATCH-20261223-01",
-  "operator_employee_id": 5,
-  "remark": "批量取样",
-  "items": [
-    {
-      "inbound_id": 101,
-      "request_id": "SAMPLE-BATCH-1-101",
-      "package_id": 301,
-      "sample_weight": "0.060",
-      "sampled_at": "2026-12-23T09:10:00+08:00"
-    }
-  ]
 }
 ~~~
 

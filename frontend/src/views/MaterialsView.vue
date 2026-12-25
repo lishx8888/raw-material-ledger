@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { RefreshRight, Search, Upload } from '@element-plus/icons-vue'
+import { RefreshRight, Search } from '@element-plus/icons-vue'
 import { deleteMaterial, fetchMaterials, fetchSuppliers } from '../api/resources'
 import AsyncState from '../components/AsyncState.vue'
-import BulkImportDialog from '../components/BulkImportDialog.vue'
 import MaterialCreatePanel from '../components/MaterialCreatePanel.vue'
 import MaterialEditDialog from '../components/MaterialEditDialog.vue'
 import { useAuthStore } from '../stores/auth'
@@ -25,7 +24,6 @@ const createPanelRef = ref<InstanceType<typeof MaterialCreatePanel> | null>(null
 const dialogOpen = ref(false)
 const editingMaterial = ref<Material | null>(null)
 const deletingId = ref<number | null>(null)
-const bulkImportOpen = ref(false)
 const canManage = computed(() => auth.hasPermission('master.manage'))
 const hasFilters = computed(() => Boolean(keyword.value.trim() || activeFilter.value || categoryFilter.value))
 
@@ -108,7 +106,6 @@ onMounted(() => {
         <p>左侧录入原料或包材资料（编码唯一，名称可同名并按名称统一归集）；右侧维护物料类别（原料/内包材/外包材）、编码、名称、计量单位、默认供应商和启停状态。包材区分内包材与外包材，用于领用/退料默认时间；包材取样只登记确认信息，不扣减库存且不生成台账流水。</p>
       </div>
       <div class="page-heading__actions">
-        <el-button v-if="canManage" :icon="Upload" @click="bulkImportOpen = true">批量导入</el-button>
         <span v-if="!canManage" class="permission-note">当前角色仅可查看</span>
       </div>
     </div>
@@ -246,7 +243,6 @@ onMounted(() => {
     </div>
 
     <MaterialEditDialog v-model="dialogOpen" :material="editingMaterial" :suppliers="suppliers" @saved="loadMaterials" />
-    <BulkImportDialog v-model="bulkImportOpen" operation="material" @imported="loadMaterials" />
   </div>
 </template>
 
